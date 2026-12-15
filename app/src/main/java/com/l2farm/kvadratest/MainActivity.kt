@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "HAWKEYE    /    L2 KVADRA  v2.1"
+            text = "HAWKEYE    /    L2 KVADRA  v2.2"
             setTextColor(pale)
             textSize = 23f
             typeface = Typeface.DEFAULT_BOLD
@@ -215,6 +215,7 @@ class MainActivity : Activity() {
             } else Toast.makeText(this,"Плавающие СТАРТ / СТОП уже разрешены",
                 Toast.LENGTH_SHORT).show()
         }
+        smallButton(overlayRow, "ФИЛЬТР МОБОВ / OCR") { editTargetNames() }
         root.addView(TextView(this).apply {
             text = "ПЛАВАЮЩЕЕ УПРАВЛЕНИЕ: СТАРТ без перехода в Hawkeye, " +
                 "СТОП во время фарма. При потере распознавания — защитная пауза."
@@ -278,6 +279,28 @@ class MainActivity : Activity() {
         refresh()
     }
 
+    private fun editTargetNames() {
+        val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+        val field = android.widget.EditText(this).apply {
+            hint = "Ol Mahum Recruit, Hot Springs Yeti"
+            setText(prefs.getString("allowedTargetNames",""))
+            maxLines = 4
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Фильтр названий целей")
+            .setMessage("Впиши точные английские имена мобов через запятую. " +
+                "Пустой список: обычный фарм. " +
+                "Нераспознанное имя блокирует автоатаку при включённом фильтре. " +
+                "Настройки вступят в силу при новом запуске автобоя.")
+            .setView(field)
+            .setPositiveButton("Сохранить") { _,_ ->
+                prefs.edit().putString("allowedTargetNames",field.text.toString()).apply()
+                refresh()
+            }
+            .setNegativeButton("Отмена",null)
+            .show()
+    }
+
     private fun confirmAutoStart() {
         val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
         if (!prefs.getBoolean("captureActive",false)) {
@@ -298,6 +321,7 @@ class MainActivity : Activity() {
                 "Интервал касаний: ${settings.tapIntervalMs / 1000.0} сек. " +
                 "Расчётный предел жестов: ${settings.maxGestures} (по времени и интервалу). " +
                 "Число попыток найти цель не ограничено. " +
+                "Фильтр: ${prefs.getString("allowedTargetNames","").orEmpty().ifBlank { "все цели" }}. " +
                 "Выбор цели → одна атака → контроль HP → следующая цель. " +
                 "При ошибках — защитная пауза. " +
                 "СТОП — на экране, в уведомлении и поверх игры при разрешении."
@@ -403,7 +427,9 @@ class MainActivity : Activity() {
             ?: "Переходов пока нет"
         val autoHistory = p.getString("autoHistory","Нет событий") ?: "Нет событий"
         val lastAutoTap = p.getString("autoLastGesture","Нет") ?: "Нет"
-        details.text = "ПОСЛЕДНИЙ КАДР\n$last\n" +
+        details.text = "OCR ЦЕЛИ: ${p.getString("targetNameOCR","?")}\n" +
+            "ФИЛЬТР (при новом запуске): ${p.getString("allowedTargetNames","").orEmpty().ifBlank { "все цели" }}\n" +
+            "ПОСЛЕДНИЙ КАДР\n$last\n" +
             "Пропущено UI: ${p.getInt("skippedUiFrames", 0)}, " +
             "отклонено HUD: ${p.getInt("rejectedFrames", 0)}\n\n" +
             "СОХРАНЁННЫЙ PNG\n$saved\n$paired\n\n" +
