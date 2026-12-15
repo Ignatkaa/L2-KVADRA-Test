@@ -313,7 +313,7 @@ class AutoCombatController {
                 if (targetMissing >= 2 && controlsStable >= 2 && due &&
                     (targetDecision == TargetAction.SEARCH ||
                         targetDecision == TargetAction.TARGET_LOST))
-                    return send(CombatTap.TARGET, now, "Нажимаю «Цель»")
+                    return send(CombatTap.TARGET, now, "Нажимаю «Следующая цель»")
             }
             CombatMode.WAIT_TARGET -> {
                 if (allowed && enoughFrames && confirmed) {
@@ -465,7 +465,7 @@ class AutoCombatController {
                 clearEvidence()
                 clearTarget()
                 mode = CombatMode.WAIT_TARGET
-                status = "«Цель» нажата; ожидаю изменение панели противника"
+                status = "«Следующая цель» нажата; ожидаю изменение панели противника"
             }
             CombatTap.ATTACK -> {
                 if (observedHp == null || observedHp !in 1..100)

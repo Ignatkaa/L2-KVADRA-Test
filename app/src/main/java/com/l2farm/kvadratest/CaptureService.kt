@@ -33,6 +33,16 @@ class CaptureService : Service() {
     private var display: android.hardware.display.VirtualDisplay? = null
     private var reader: ImageReader? = null
     private var lastFrame = 0L
+    private var mobScanAt = -1_000L
+    private var oneSnapshotUntil = 0L
+    private var oneSnapshotSeenAt = 0L
+    private fun cancelOneSnapshot(message: String? = null) {
+        if (oneSnapshotUntil > 0 && message != null)
+            getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
+                .putString("snapshot",message).apply()
+        oneSnapshotUntil = 0
+        oneSnapshotSeenAt = 0
+    }
     private var frames = 0
     private var startedAt = 0L
     private var snapshotSaved = false
@@ -72,6 +82,8 @@ class CaptureService : Service() {
         override fun run() {
             if (stopping) return
             val now = SystemClock.elapsedRealtime()
+            if (oneSnapshotUntil > 0 && now >= oneSnapshotUntil)
+                cancelOneSnapshot("Игра не подтверждена за 20 секунд; PNG не снят")
             if (autoCombat.running) {
                 if (rotation() != captureRotation)
                     stopAutoCombat("Изменилась ориентация. Запусти наблюдение заново.")
@@ -130,12 +142,24 @@ class CaptureService : Service() {
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            cancelOneSnapshot("Захват остановлен; PNG не снят")
             stopAutoCombat("Аварийная остановка: захват экрана выключен")
             stopSelf()
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_AUTO_STOP) {
             stopAutoCombat("Автобой выключен кнопкой СТОП")
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_SNAPSHOT) {
+            val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+            if (Build.VERSION.SDK_INT >= 29 && projection != null && !autoCombat.running &&
+                TestAccessibilityService.instance != null && GameAppSelector.selected(this) != null &&
+                !prefs.contains("testTapAction")) {
+                oneSnapshotSeenAt = 0
+                oneSnapshotUntil = SystemClock.elapsedRealtime()+20_000L
+                prefs.edit().putString("snapshot","Открой игру в течение 20 секунд").apply()
+            }
             return START_NOT_STICKY
         }
         if (intent?.action == ACTION_SKILL_REFERENCE) {
@@ -176,6 +200,7 @@ class CaptureService : Service() {
                         ?.let { slot to it }
                 }.toMap()
                 skillCaptureUntil = 0
+                cancelOneSnapshot("Запущен автобой; ручной PNG отменён")
                 sessionGame = game
                 sessionWaitUntil = SystemClock.elapsedRealtime() + 20_000L
                 sessionSawGame = false
@@ -207,6 +232,8 @@ class CaptureService : Service() {
         else intent?.getParcelableExtra(RESULT_DATA) as? Intent
         if (code != Activity.RESULT_OK || data == null) { stopSelf(); return START_NOT_STICKY }
         startedAt = System.currentTimeMillis()
+        mobScanAt = -1_000L
+        getSharedPreferences("diagnostics",MODE_PRIVATE).edit().remove("visualMobScan").apply()
         startedAtElapsed = SystemClock.elapsedRealtime()
         snapshotSaved = false
         failureSnapshotSaved = false
@@ -243,7 +270,7 @@ class CaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = Notification.Builder(this,CHANNEL)
-            .setContentTitle("L2 Hawkeye 2.3")
+            .setContentTitle("L2 Hawkeye 2.5")
             .setContentText("Анализ кадров активен; вернитесь в L2Meta")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .addAction(Notification.Action.Builder(
@@ -261,7 +288,11 @@ class CaptureService : Service() {
             val r = ImageReader.newInstance(w,h,android.graphics.PixelFormat.RGBA_8888,2)
             reader = r
             p.registerCallback(object: MediaProjection.Callback() {
-                override fun onStop() { stopAutoCombat("Android остановил захват экрана"); stopSelf() }
+                override fun onStop() {
+                    cancelOneSnapshot("Захват остановлен Android; PNG не снят")
+                    stopAutoCombat("Android остановил захват экрана")
+                    stopSelf()
+                }
             },Handler(mainLooper))
             r.setOnImageAvailableListener({ source ->
                 val img = source.acquireLatestImage() ?: return@setOnImageAvailableListener
@@ -280,11 +311,27 @@ class CaptureService : Service() {
                         lastFrame = receivedAt
                         val gameInFront = TestAccessibilityService.instance?.isGameForeground() == true
                         if (!gameInFront) {
+                            oneSnapshotSeenAt = 0
                             targetNames.clear()
                             targetTracker.reset()
                             if (autoCombat.running && sessionSawGame)
                                 stopAutoCombat("Игра ушла с экрана. Для продолжения нажми СТАРТ ещё раз.")
                             return@setOnImageAvailableListener
+                        }
+                        if (oneSnapshotUntil > receivedAt) {
+                            if (autoCombat.running || getSharedPreferences("diagnostics",MODE_PRIVATE)
+                                    .contains("testTapAction")) {
+                                cancelOneSnapshot("Ручной PNG отменён из-за запуска касаний")
+                            } else if (oneSnapshotSeenAt != 0L &&
+                                receivedAt - oneSnapshotSeenAt in 600L..1_800L &&
+                                TestAccessibilityService.instance?.isGameForeground() == true) {
+                                cancelOneSnapshot()
+                                saveSnapshot(img,"Ручной PNG: ${img.width}×${img.height} · без касаний",now)
+                                snapshotSaved = true
+                                return@setOnImageAvailableListener
+                            } else {
+                                oneSnapshotSeenAt = receivedAt
+                            }
                         }
                         if (autoCombat.running && inputAuthorizedFor(sessionGame)) {
                             sessionSawGame = true
@@ -334,6 +381,17 @@ class CaptureService : Service() {
                             getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
                                 .putInt("rejectedFrames",rejectedFrames).apply()
                             return@setOnImageAvailableListener
+                        }
+                        if (!autoCombat.running && !getSharedPreferences("diagnostics",MODE_PRIVATE)
+                                .contains("testTapAction") && receivedAt - mobScanAt >= 750L) {
+                            mobScanAt = receivedAt
+                            val candidates = ScreenVision.mobCandidates(img)
+                            val text = if(candidates.isEmpty()) "Кандидаты не найдены"
+                                else candidates.take(5).joinToString(
+                                    prefix = "Кандидаты: ${candidates.size}. Метки: "
+                                ) { c -> "(${c.levelX}, ${c.levelY})" }
+                            getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
+                                .putString("visualMobScan",text).apply()
                         }
                         val o = vision.observation
                         val recognizedName = targetNames.observe(img, vision.targetPosition, vision.goldViewport)
@@ -751,7 +809,7 @@ class CaptureService : Service() {
                 } ?: throw IllegalStateException("Cannot open image output")
                 values.clear()
                 values.put(MediaStore.Images.Media.IS_PENDING,0)
-                contentResolver.update(uri,values,null,null)
+                check(contentResolver.update(uri,values,null,null) == 1) { "Не удалось опубликовать PNG в галерее" }
                 getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
                     .putString(
                         if (failure) "failureSnapshot" else "snapshot",
@@ -776,6 +834,7 @@ class CaptureService : Service() {
         } finally { bitmap?.recycle() }
     }
     override fun onDestroy() {
+        cancelOneSnapshot("Захват остановлен; PNG не снят")
         watch.removeCallbacks(watchdog)
         TestAccessibilityService.projectionDisplayId = null
         stopAutoCombat("Захват остановлен — автобой выключен")

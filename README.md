@@ -1,5 +1,7 @@
 # Hawkeye Tablet 2.3
 
+[Следующая цель и визуальная диагностика в 2.5](docs/HAWKEYE-TABLET-2.5.md).
+
 [Раскладка KVADRA и проверка версии 2.4](docs/HAWKEYE-TABLET-2.4.md).
 
 [Установка, калибровка и границы версии](docs/HAWKEYE-TABLET-2.3.md).

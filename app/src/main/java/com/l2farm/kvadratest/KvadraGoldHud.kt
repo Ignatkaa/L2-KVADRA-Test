@@ -12,7 +12,7 @@ object KvadraGoldHud {
         fun x(x: Int) = xOffset + (x * xScale).roundToInt()
         fun y(y: Int) = (y * yScale).roundToInt()
     }
-    data class Reading(val viewport: Viewport, val controls: GameControls,
+    data class Reading(val viewport: Viewport, val controls: GameControls?,
                        val panel: Boolean, val hp: Int?)
     private fun gold(c: Int): Boolean {
         val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255
@@ -24,10 +24,14 @@ object KvadraGoldHud {
         val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255
         return r >= 85 && g <= 100 && r > g*1.75 && r > b*1.65
     }
-    private val targetGold = intArrayOf(0,-35, 15,-35, 0,-25, -10,-25, 20,-25,
-        -15,-20, 20,-20, 0,-10, 0,-5, -15,0, 10,0, -5,5, 0,10, 0,15)
-    private val targetDark = intArrayOf(-35,-35, 35,-35, -35,0, 35,0,
-        -35,25, 35,25, -25,20, 25,20, -25,-15, 25,-15)
+    // Two diagonals and the red crest around them. The labeled “Цель” menu
+    // at (1932,534) is not sampled and can never serve as a target key.
+    private val forwardBlade = intArrayOf(-20,-14,-18,-10,-14,-6,-10,-4,-8,0,
+        -4,4,0,6,6,8,10,12,14,14)
+    private val reverseBlade = intArrayOf(20,-12,18,-8,14,-6,12,-4,10,-2,
+        6,2,2,4,-4,8,-10,12,-10,16)
+    private val crestRed = intArrayOf(-6,-14,0,-14,4,-14,-4,-10,4,-10,
+        -34,-6,-32,0,-34,6,-34,12,34,-4,32,0,34,6,32,12,0,22,0,28)
     private val swordGold = intArrayOf(25,-25, 20,-20, 15,-15, 10,-10, 10,-5,
         0,0,-5,5,-10,10,-15,15,-20,20,-25,25,-30,30)
     private val swordRed = intArrayOf(-30,-40,-20,-40,-30,-30,-20,0,-15,0,
@@ -50,7 +54,10 @@ object KvadraGoldHud {
             }
 
         fun read(v: Viewport): Reading? {
-            fun sample(x: Int,y: Int): Int = rgb(v.x(x),v.y(y)) ?: -1
+            fun sample(x: Int,y: Int): Int {
+                val px=v.x(x); val py=v.y(y)
+                return if(px in 0 until w && py in 0 until h) rgb(px,py) ?: -1 else -1
+            }
             fun count(points: IntArray, x: Int,y: Int,predicate: (Int)->Boolean): Int {
                 var hits=0
                 for(i in points.indices step 2)
@@ -66,11 +73,12 @@ object KvadraGoldHud {
                 }
                 return best
             }
-            val key=anchor(1932,534) { x,y ->
-                val fg=count(targetGold,x,y,::gold)
-                if (fg < 10 || count(targetDark,x,y,::dark)<9) 0 else fg
+            val key=anchor(1502,1138) { x,y ->
+                val fg=count(forwardBlade,x,y,::gold)
+                val bg=count(reverseBlade,x,y,::gold)
+                val rs=count(crestRed,x,y,::red)
+                if (fg<7 || bg<7 || rs<10) 0 else fg+bg+rs
             }
-            if(key.third == 0) return null
             val sword=anchor(1882,1027) { x,y ->
                 val fg=count(swordGold,x,y,::gold)
                 val rs=count(swordRed,x,y,::red)
@@ -100,13 +108,18 @@ object KvadraGoldHud {
                 if (longest<6 || lengths[1]<longest-12) null
                 else (longest*100.0/269).roundToInt().coerceIn(1,100)
             }
-            return Reading(v,GameControls(GameControlsLayout.KVADRA_GOLD,
+            // The gray panel can still be read when the next-target key is
+            // cropped out. Never supply even the attack coordinates alone.
+            if (key.third == 0 && !panel) return null
+            val controls = if(key.third == 0) null else GameControls(GameControlsLayout.KVADRA_GOLD,
                 GameControlPoint(v.x(key.first),v.y(key.second)),
-                GameControlPoint(v.x(sword.first),v.y(sword.second)),0,sword.third),
-                panel,hp)
+                GameControlPoint(v.x(sword.first),v.y(sword.second)),0,sword.third)
+            return Reading(v,controls,panel,hp)
         }
         val matched=candidates.mapNotNull(::read)
         // Similar transforms must not disagree about where the controls are.
-        return matched.singleOrNull()
+        val complete = matched.filter { it.controls != null }
+        return if (complete.isNotEmpty()) complete.singleOrNull()
+            else matched.singleOrNull()
     }
 }

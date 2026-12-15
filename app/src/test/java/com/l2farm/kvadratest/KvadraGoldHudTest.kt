@@ -4,7 +4,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class KvadraGoldHudTest {
-    private val target = intArrayOf(0,-35, 15,-35, 0,-25, -10,-25, 20,-25,
+    private val target = intArrayOf(-20,-14,-18,-10,-14,-6,-10,-4,-8,0,
+        -4,4,0,6,6,8,10,12,14,14,20,-12,18,-8,14,-6,12,-4,10,-2,
+        6,2,2,4,-4,8,-10,12,-10,16)
+    private val targetRed = intArrayOf(-6,-14,0,-14,4,-14,-4,-10,4,-10,
+        -34,-6,-32,0,-34,6,-34,12,34,-4,32,0,34,6,32,12,0,22,0,28)
+    private val settingsGlyph = intArrayOf(0,-35, 15,-35, 0,-25, -10,-25, 20,-25,
         -15,-20, 20,-20, 0,-10, 0,-5, -15,0, 10,0, -5,5, 0,10, 0,15)
     private val sword = intArrayOf(25,-25, 20,-20, 15,-15, 10,-10, 10,-5,
         0,0,-5,5,-10,10,-15,15,-20,20,-25,25,-30,30)
@@ -23,11 +28,18 @@ class KvadraGoldHudTest {
             else -> KvadraGoldHud.Viewport(1.0,1.0,0,label=="full",label)
         }
         val points=mutableMapOf<Int,Int>()
-        fun point(x: Int,y: Int,c: Int) { points[v.y(y)*width+v.x(x)]=c }
+        fun point(x: Int,y: Int,c: Int) {
+            if(v.x(x) in 0 until width && v.y(y) in 0 until height)
+                points[v.y(y)*width+v.x(x)]=c
+        }
         fun draw(x: Int,y: Int,p: IntArray,c: Int) {
             for(i in p.indices step 2) point(x+p[i],y+p[i+1],c)
         }
-        if(hasTarget) draw(1932,534,target,0xd4b565)
+        draw(1932,534,settingsGlyph,0xd4b565)
+        if(hasTarget) {
+            draw(1502,1138,target,0xd4b565)
+            draw(1502,1138,targetRed,0xa10a17)
+        }
         if(hasSword) {
             draw(1882,1027,sword,0xd4b565)
             draw(1882,1027,ring,0xa10a17)
@@ -47,9 +59,9 @@ class KvadraGoldHudTest {
             val r=checkNotNull(read(label))
             assertTrue(r.viewport.touchEligible)
             val h=if(label=="full") 1200 else 1110
-            val t=checkNotNull(TouchCoordinateMapper.map(r.controls.target,2000,h,2000,1200))
-            val a=checkNotNull(TouchCoordinateMapper.map(r.controls.attack,2000,h,2000,1200))
-            assertEquals(ScreenTapPoint(1932,534),t.point)
+            val t=checkNotNull(TouchCoordinateMapper.map(checkNotNull(r.controls).target,2000,h,2000,1200))
+            val a=checkNotNull(TouchCoordinateMapper.map(checkNotNull(r.controls).attack,2000,h,2000,1200))
+            assertEquals(ScreenTapPoint(1502,1138),t.point)
             assertEquals(ScreenTapPoint(1882,1027),a.point)
             assertEquals(100,r.hp)
         }
@@ -59,10 +71,13 @@ class KvadraGoldHudTest {
             val r=checkNotNull(read(label))
             assertFalse(r.viewport.touchEligible)
             assertEquals(100,r.hp)
+            if(label=="crop") assertNull(r.controls)
         }
     }
     @Test fun missingKeyDoesNotProduceCoordinates() {
-        assertNull(read("full",hasTarget=false))
+        val settingsOnly = checkNotNull(read("full",hasTarget=false))
+        assertEquals(100,settingsOnly.hp)
+        assertNull(settingsOnly.controls)
         assertNull(read("full",hasSword=false))
         assertNull(KvadraGoldHud.detect(1280,720) { _,_ -> 0x202020 })
     }

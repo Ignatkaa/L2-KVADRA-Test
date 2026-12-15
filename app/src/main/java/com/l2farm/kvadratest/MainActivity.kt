@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "HAWKEYE    /    L2 KVADRA  v2.4"
+            text = "HAWKEYE    /    L2 KVADRA  v2.5"
             setTextColor(pale)
             textSize = 23f
             typeface = Typeface.DEFAULT_BOLD
@@ -218,7 +218,7 @@ class MainActivity : Activity() {
         )
 
         val testRow = newRow(body)
-        smallButton(testRow, "ОДНО КАСАНИЕ «ЦЕЛЬ»") { armManualTap("TARGET") }
+        smallButton(testRow, "ОДНО КАСАНИЕ «СЛЕДУЮЩАЯ ЦЕЛЬ»") { armManualTap("TARGET") }
         smallButton(testRow, "ОДНО КАСАНИЕ «АТАКА»") { armManualTap("ATTACK") }
         smallButton(testRow, "ОТМЕНА ТЕСТА") { confirmCancellation() }
 
@@ -236,6 +236,20 @@ class MainActivity : Activity() {
         val modeRow = newRow(body)
         smallButton(modeRow,"ПРИЛОЖЕНИЕ И РЕЖИМ") { editGameMode() }
         smallButton(modeRow,"ПРОФИЛЬ НАВЫКОВ") { editSkills() }
+        smallButton(modeRow,"СНЯТЬ ОДИН PNG") {
+            val message = when {
+                Build.VERSION.SDK_INT < 29 -> "Сохранение PNG доступно начиная с Android 10."
+                !prefs.getBoolean("captureActive",false) || prefs.getBoolean("autoRunning",false) ||
+                    prefs.contains("testTapAction") -> "Включи наблюдение без автобоя и без теста касания."
+                GameAppSelector.selected(this) == null || TestAccessibilityService.instance == null ->
+                    "Выбери приложение игры и включи службу спецвозможностей Hawkeye."
+                else -> {
+                    startService(Intent(this,CaptureService::class.java).setAction(CaptureService.ACTION_SNAPSHOT))
+                    "Переключись в игру за 20 секунд. Сохранится один кадр, без касаний."
+                }
+            }
+            quickStatus.text = message
+        }
         body.addView(TextView(this).apply {
             text = "ПЛАВАЮЩЕЕ УПРАВЛЕНИЕ: СТАРТ без перехода в Hawkeye, " +
                 "СТОП во время фарма. При потере распознавания — защитная пауза."
@@ -512,7 +526,7 @@ class MainActivity : Activity() {
             quickStatus.text = "ЗАПРЕЩЕНО: включите службу специальных возможностей"
             return
         }
-        val label = if (action == "TARGET") "Цель" else "Атака"
+        val label = if (action == "TARGET") "Следующая цель" else "Атака"
         val editor = prefs.edit().remove("testTapBlockedReason")
         if (action == "ATTACK") editor.remove("attackFeedback")
         editor.putString("testTapAction", action)
@@ -577,6 +591,8 @@ class MainActivity : Activity() {
             "РУЧНОЙ ТЕСТ: $testStatus\n" +
             (if (reason != null) "Причина: $reason\n" else "") +
             (if (attackFeedback != null) "Проверка атаки: $attackFeedback\n" else "") +
+            "ВИЗУАЛЬНЫЙ ПОИСК · последнее наблюдение, без касаний\n" +
+            (p.getString("visualMobScan","Нет данных") ?: "Нет данных") + "\n\n" +
             "ПОСЛЕДНИЙ КАДР\n$last\n" +
             "Пропущено UI: ${p.getInt("skippedUiFrames", 0)}, " +
             "отклонено HUD: ${p.getInt("rejectedFrames", 0)}\n\n" +

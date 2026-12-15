@@ -13,11 +13,11 @@ object ManualTapPolicy {
         if (!hudVisible) return ManualTapEligibility(false,
             "Игровой HUD не обнаружен — откройте L2Meta")
         if (controls == null) return ManualTapEligibility(false,
-            "Кнопки «Цель» и «Атака» не распознаны — касание запрещено")
+            "Кнопки «Следующая цель» и «Атака» не распознаны — касание запрещено")
         return when (action) {
             // Explicit user test: 'Target' must also work when a mob is already selected.
             "TARGET" -> ManualTapEligibility(true,
-                "Кнопка «Цель» обнаружена; одиночное тестовое нажатие разрешено")
+                "Кнопка «Следующая цель» обнаружена; одиночное тестовое нажатие разрешено")
             "ATTACK" -> if (decision.action == TargetAction.ATTACK &&
                 (decision.targetHp ?: 0) > 0) {
                 ManualTapEligibility(true,

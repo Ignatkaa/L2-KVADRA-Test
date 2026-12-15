@@ -17,6 +17,23 @@ data class VisionResult(
  * Observation only: no gestures are injected into L2Meta.
  */
 object ScreenVision {
+    /** Diagnostic pass only. This never contributes any touch coordinates. */
+    fun mobCandidates(image: Image): List<VisualMobCandidates.Candidate> {
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        return VisualMobCandidates.detect(image.width,image.height) { x,y ->
+            val px = y.toLong()*plane.rowStride+x.toLong()*plane.pixelStride
+            if (x !in 0 until image.width || y !in 0 until image.height ||
+                px < 0 || px + 2 >= buffer.limit()) null
+            else {
+                val i=px.toInt()
+                ((buffer.get(i).toInt() and 255) shl 16) or
+                    ((buffer.get(i+1).toInt() and 255) shl 8) or
+                    (buffer.get(i+2).toInt() and 255)
+            }
+        }
+    }
+
     fun inspect(image: Image): VisionResult {
         val plane = image.planes[0]
         val buffer = plane.buffer
@@ -66,9 +83,10 @@ object ScreenVision {
             return VisionResult(
                 FarmObservation(null,null,modern.panel,modern.hp),
                 "gameHud=true targetPanel=${modern.panel} panelPosition=${position ?: "?"} " +
-                    "target=${modern.hp ?: "?"} explicitZero=false controls=${c.layout} " +
-                    "targetButton=${c.target.x},${c.target.y} attackButton=${c.attack.x},${c.attack.y} " +
-                    "viewport=${modern.viewport.label} projectionTouch=${modern.viewport.touchEligible}",
+                    "target=${modern.hp ?: "?"} explicitZero=false controls=${c?.layout ?: "?"} " +
+                    "targetButton=${c?.target?.let { "${it.x},${it.y}" } ?: "?"} " +
+                    "attackButton=${c?.attack?.let { "${it.x},${it.y}" } ?: "?"} " +
+                    "viewport=${modern.viewport.label} projectionTouch=${modern.viewport.touchEligible && c != null}",
                 true,c.takeIf { modern.viewport.touchEligible },position,modern.viewport
             )
         }
