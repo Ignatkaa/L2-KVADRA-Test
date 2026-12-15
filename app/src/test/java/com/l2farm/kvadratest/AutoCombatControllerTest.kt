@@ -13,7 +13,7 @@ class AutoCombatControllerTest {
 
     @Test fun fullCycleHasOnlyOneAttackPerTargetAndSelectsNext() {
         val c=AutoCombatController()
-        c.start(1000L)
+        c.start(1000L,CombatSettings(3,3500L))
         assertNull(step(c,1750L).tap)
         val target=step(c,2500L)
         assertEquals(CombatTap.TARGET,target.tap)

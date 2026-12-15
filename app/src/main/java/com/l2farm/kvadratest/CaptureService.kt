@@ -24,6 +24,9 @@ class CaptureService : Service() {
         const val CHANNEL = "capture"
         const val ACTION_SNAPSHOT = "com.l2farm.kvadratest.SNAPSHOT"
         const val ACTION_AUTO_START = "com.l2farm.kvadratest.AUTO_START"
+        const val ACTION_SKILL_REFERENCE = "com.l2farm.kvadratest.SKILL_REFERENCE"
+        const val PREF_GAME_INPUT = GameAppSelector.PREF_GAME_INPUT
+        const val PREF_DIAGNOSTIC_PNG = GameAppSelector.PREF_DIAGNOSTIC_PNG
         const val ACTION_AUTO_STOP = "com.l2farm.kvadratest.AUTO_STOP"
     }
     private var projection: MediaProjection? = null
@@ -43,6 +46,63 @@ class CaptureService : Service() {
     private val autoCombat = AutoCombatController()
     private val targetNames = TargetNameRecognizer()
     private var allowedNames: Set<String> = emptySet()
+    private var deniedNames: Set<String> = emptySet()
+    private var skillTemplates: Map<Int,SkillTemplate> = emptyMap()
+    private var skillCaptureUntil = 0L
+    private var sessionGame: String? = null
+    private var sessionWaitUntil = 0L
+    private var sessionSawGame = false
+    private var lastGameFrameAt = 0L
+    private var lastImageTimestamp = 0L
+    private var captureRotation = -1
+    private var lastWritten = ""
+
+    @Suppress("DEPRECATION")
+    private fun rotation(): Int = (getSystemService(WINDOW_SERVICE) as android.view.WindowManager)
+        .defaultDisplay.rotation
+
+    private fun stopControlAvailable(): Boolean {
+        val n = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        return (stopOverlay.available && stopOverlay.visible) ||
+            (n.areNotificationsEnabled() && n.getNotificationChannel(CHANNEL)?.importance != NotificationManager.IMPORTANCE_NONE)
+    }
+
+    private val watch = Handler(Looper.getMainLooper())
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (stopping) return
+            val now = SystemClock.elapsedRealtime()
+            if (autoCombat.running) {
+                if (rotation() != captureRotation)
+                    stopAutoCombat("Изменилась ориентация. Запусти наблюдение заново.")
+                if (autoCombat.running && !stopControlAvailable())
+                    stopAutoCombat("Недоступны кнопки остановки. Автобой остановлен.")
+                autoCombat.timeCheck(now)
+                if (autoCombat.running && !inputAuthorizedFor(sessionGame)) {
+                    stopAutoCombat("Автобой выключен: разрешение на игровые касания отключено")
+                } else if (autoCombat.running && sessionSawGame &&
+                    TestAccessibilityService.instance?.isGameForeground() != true) {
+                    stopAutoCombat("Игра ушла с экрана. Для продолжения нажми СТАРТ ещё раз.")
+                } else if (autoCombat.running && ((sessionSawGame && now-lastGameFrameAt > 2_500L) ||
+                    (!sessionSawGame && now >= sessionWaitUntil))) {
+                    stopAutoCombat("Нет свежих кадров игры. Автобой остановлен.")
+                }
+                persistAutoStatus(now)
+            }
+            if (skillCaptureUntil in 1..now) {
+                skillCaptureUntil = 0L
+                getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
+                    .putString(SkillCalibration.CAPTURE_STATUS,"Кадр не снят: вернись в выбранную игру в течение 25 секунд.").apply()
+            }
+            expireArmedTapIfNeeded()
+            watch.postDelayed(this,250L)
+        }
+    }
+
+    private fun inputAuthorizedFor(game: String?): Boolean =
+        game != null && game == GameAppSelector.selected(this) &&
+            getSharedPreferences("diagnostics",MODE_PRIVATE).getBoolean(PREF_GAME_INPUT,false)
+
     private lateinit var stopOverlay: CombatStopOverlay
     private val autoHistory = java.util.ArrayDeque<String>()
     private var lastAutoStatus = ""
@@ -66,6 +126,7 @@ class CaptureService : Service() {
         )
         (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(
             NotificationChannel(CHANNEL,"L2 screen diagnostics",NotificationManager.IMPORTANCE_LOW))
+        watch.post(watchdog)
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -77,22 +138,50 @@ class CaptureService : Service() {
             stopAutoCombat("Автобой выключен кнопкой СТОП")
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_SKILL_REFERENCE) {
+            val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+            if (projection != null && !autoCombat.running && GameAppSelector.selected(this) != null &&
+                TestAccessibilityService.instance != null) {
+                skillCaptureUntil = SystemClock.elapsedRealtime() + 25_000L
+                prefs.edit().remove("testTapAction").remove("testTapDeadline").putString(SkillCalibration.CAPTURE_STATUS,
+                    "Переключись в игру в течение 25 секунд. Касаний не будет.").apply()
+            }
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACTION_AUTO_START) {
             if (autoCombat.running) return START_NOT_STICKY
             val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+            val selected = GameAppSelector.selected(this)
             if (projection == null || !prefs.getBoolean("captureActive",false) ||
-                TestAccessibilityService.instance == null) {
+                TestAccessibilityService.instance == null || !inputAuthorizedFor(selected)) {
                 prefs.edit().putString("autoStatus",
-                    "Автобой не запущен: нет захвата экрана или AccessibilityService")
+                    "Автобой не запущен: выбери игру, включи захват и явно разреши касания на стенде.")
+                    .putBoolean("autoRunning",false).apply()
+            } else if (!stopControlAvailable() && !stopOverlay.show(false)) {
+                prefs.edit().putString("autoStatus",
+                    "Нет кнопки СТОП поверх игры или в уведомлении. Разреши один из способов остановки.")
                     .putBoolean("autoRunning",false).apply()
             } else {
                 val settings = CombatSettings.safe(
                     prefs.getInt("durationMinutes",3),
-                    prefs.getLong("tapIntervalMs",3500L)
+                    prefs.getLong("tapIntervalMs",2000L)
                 )
                 allowedNames = TargetNamePolicy.parse(prefs.getString("allowedTargetNames", "") ?: "")
+                deniedNames = TargetNamePolicy.parse(prefs.getString("deniedTargetNames", "") ?: "")
+                val profile = CombatProfile.parse(prefs.getString("combatSkills","").orEmpty())
+                val game = requireNotNull(selected)
+                val calibratedSlots = profile.skills.map { it.slot } + 5
+                skillTemplates = calibratedSlots.mapNotNull { slot ->
+                    SkillTemplate.parse(prefs.getString(SkillCalibration.key(game,slot),null))
+                        ?.let { slot to it }
+                }.toMap()
+                skillCaptureUntil = 0
+                sessionGame = game
+                sessionWaitUntil = SystemClock.elapsedRealtime() + 20_000L
+                sessionSawGame = false
+                lastGameFrameAt = 0L
                 targetNames.clear()
-                autoCombat.start(SystemClock.elapsedRealtime(),settings)
+                autoCombat.start(SystemClock.elapsedRealtime(),settings,profile)
                 failureSnapshotSaved = false
                 prefs.edit().remove("failureSnapshot")
                     .remove("failureSnapshotFrame").apply()
@@ -122,6 +211,8 @@ class CaptureService : Service() {
         snapshotSaved = false
         failureSnapshotSaved = false
         frames = 0
+        lastFrame = 0L
+        lastImageTimestamp = 0L
         skippedUiFrames = 0
         rejectedFrames = 0
         targetTracker.reset()
@@ -152,7 +243,7 @@ class CaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = Notification.Builder(this,CHANNEL)
-            .setContentTitle("L2 KVADRA Test v2.2")
+            .setContentTitle("L2 Hawkeye 2.3")
             .setContentText("Анализ кадров активен; вернитесь в L2Meta")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .addAction(Notification.Action.Builder(
@@ -163,25 +254,42 @@ class CaptureService : Service() {
             val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             val p = mgr.getMediaProjection(code,data)
             projection = p
+            captureRotation = rotation()
             val metrics = resources.displayMetrics
             val w = metrics.widthPixels.coerceAtLeast(2)
             val h = metrics.heightPixels.coerceAtLeast(2)
             val r = ImageReader.newInstance(w,h,android.graphics.PixelFormat.RGBA_8888,2)
             reader = r
             p.registerCallback(object: MediaProjection.Callback() {
-                override fun onStop() { stopSelf() }
+                override fun onStop() { stopAutoCombat("Android остановил захват экрана"); stopSelf() }
             },Handler(mainLooper))
             r.setOnImageAvailableListener({ source ->
                 val img = source.acquireLatestImage() ?: return@setOnImageAvailableListener
                 try {
                     val now = System.currentTimeMillis()
+                    val receivedAt = SystemClock.elapsedRealtime()
+                    if (img.timestamp <= 0L || img.timestamp <= lastImageTimestamp)
+                        return@setOnImageAvailableListener
+                    lastImageTimestamp = img.timestamp
                     // Two stable observations can now fit within ~500ms when
                     // the user selects the shortest interval.
                     val framePeriodMs = if (autoCombat.running &&
                         autoCombat.configuredSettings().tapIntervalMs <= 1000L)
                         250L else 750L
-                    if (now - lastFrame >= framePeriodMs) {
-                        lastFrame = now
+                    if (receivedAt - lastFrame >= framePeriodMs) {
+                        lastFrame = receivedAt
+                        val gameInFront = TestAccessibilityService.instance?.isGameForeground() == true
+                        if (!gameInFront) {
+                            targetNames.clear()
+                            targetTracker.reset()
+                            if (autoCombat.running && sessionSawGame)
+                                stopAutoCombat("Игра ушла с экрана. Для продолжения нажми СТАРТ ещё раз.")
+                            return@setOnImageAvailableListener
+                        }
+                        if (autoCombat.running && inputAuthorizedFor(sessionGame)) {
+                            sessionSawGame = true
+                            lastGameFrameAt = receivedAt
+                        }
                         expireArmedTapIfNeeded()
                         autoCombat.timeCheck(SystemClock.elapsedRealtime())
                         val plane = img.planes[0]
@@ -229,7 +337,14 @@ class CaptureService : Service() {
                         }
                         val o = vision.observation
                         val recognizedName = targetNames.observe(img, vision.targetPosition)
-                        val nameGate = TargetNamePolicy.decide(allowedNames, recognizedName)
+                        val nameGate = TargetNamePolicy.decide(allowedNames, recognizedName, deniedNames)
+                        if (skillCaptureUntil > 0L && getSharedPreferences("diagnostics",MODE_PRIVATE)
+                                .contains("testTapAction")) skillCaptureUntil = 0L
+                        if (skillCaptureUntil > receivedAt && !autoCombat.running &&
+                            vision.controls != null && SystemClock.elapsedRealtime()-receivedAt <= 400L) {
+                            skillCaptureUntil = 0L
+                            saveSkillReference(img)
+                        }
                         val decision = targetTracker.update(
                             gameHud = vision.gameHud,
                             panelVisible = o.targetVisible,
@@ -243,15 +358,17 @@ class CaptureService : Service() {
                             getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
                                 .putString("attackFeedback",impactResult).apply()
                         }
-                        tryArmedSingleTap(vision, decision, img.width, img.height)
-                        if (autoCombat.running) {
+                        tryArmedSingleTap(vision, decision, img.width, img.height, receivedAt)
+                        if (autoCombat.running && inputAuthorizedFor(sessionGame)) {
+                            val skillPoints = SkillCalibration.ready(img,skillTemplates,vision.controls)
                             val step = autoCombat.onFrame(
                                 SystemClock.elapsedRealtime(),
                                 vision.gameHud, vision.controls != null,
-                                o.targetVisible, o.targetHp, decision.action, nameGate
+                                o.targetVisible, o.targetHp, decision.action, nameGate, skillPoints.keys.filter { it < 5 }.toSet(),
+                                frameAt = receivedAt, targetName = recognizedName, lootReady = 5 in skillPoints
                             )
                             if (step.tap != null)
-                                dispatchAutoTap(step.tap,vision,img.width,img.height,decision)
+                                dispatchAutoTap(step,skillPoints,vision,img.width,img.height,decision,receivedAt)
                         }
                         persistAutoStatus(SystemClock.elapsedRealtime())
                         val stateChanged = targetHistory.record(
@@ -266,7 +383,7 @@ class CaptureService : Service() {
                             "Состояние=${decision.action} | " +
                             "${decision.recommendation} | ${vision.diagnostics}" +
                             " | nameOCR=${targetNames.status} nameGate=$nameGate"
-                        if (!failureSnapshotSaved &&
+                        if (diagnosticPngAllowed() && !failureSnapshotSaved &&
                             autoCombat.mode == CombatMode.PAUSED) {
                             failureSnapshotSaved = true
                             saveSnapshot(
@@ -274,7 +391,7 @@ class CaptureService : Service() {
                                 now, failure = true
                             )
                         }
-                        if (!snapshotSaved && now - startedAt >= 12000L &&
+                        if (diagnosticPngAllowed() && !snapshotSaved && now - startedAt >= 12000L &&
                             (decision.action == TargetAction.ATTACK ||
                                 now - startedAt >= 25000L)) {
                             snapshotSaved = true
@@ -296,12 +413,15 @@ class CaptureService : Service() {
                         }
                     }
                 } catch (e: Exception) {
+                    if (autoCombat.running) stopAutoCombat("Ошибка анализа кадра. Автобой остановлен.")
                     getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
                         .putString("last","Ошибка анализа: ${e.javaClass.simpleName}: ${e.message}").apply()
                 } finally { img.close() }
             },Handler(mainLooper))
             display = p.createVirtualDisplay("L2Observer",w,h,metrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,r.surface,null,null)
+                ?: error("Android не создал дисплей захвата")
+            TestAccessibilityService.projectionDisplayId = display?.display?.displayId
             getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
                 .putBoolean("captureActive",true).apply()
             // Show floating START as soon as screen capture becomes active.
@@ -314,6 +434,8 @@ class CaptureService : Service() {
         return START_NOT_STICKY
     }
     private fun stopAutoCombat(reason: String) {
+        getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
+            .remove("testTapAction").remove("testTapDeadline").apply()
         autoCombat.stop(reason)
         persistAutoStatus(SystemClock.elapsedRealtime())
     }
@@ -321,7 +443,8 @@ class CaptureService : Service() {
     private fun persistAutoStatus(now: Long) {
         val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
         val current = "${autoCombat.mode}: ${autoCombat.status}"
-        if (projection != null && prefs.getBoolean("captureActive",false)) {
+        if (projection != null && prefs.getBoolean("captureActive",false) &&
+            prefs.getBoolean(PREF_GAME_INPUT,false)) {
             val shown = stopOverlay.show(autoCombat.running)
             if (!shown) prefs.edit().putString("overlayStatus",
                 "Плавающие СТАРТ/СТОП недоступны; СТОП есть в уведомлении").apply()
@@ -334,10 +457,16 @@ class CaptureService : Service() {
             while (autoHistory.size > 24) autoHistory.removeFirst()
         }
         val stats = autoCombat.statistics(now)
+        val stamp = "$current|${autoCombat.running}|${stats}|${autoHistory.size}"
+        if (stamp == lastWritten) return
+        lastWritten = stamp
         prefs.edit()
             .putLong("autoElapsedSeconds",stats.elapsedSeconds)
             .putInt("autoTargetTaps",stats.targetTaps)
             .putInt("autoAttackTaps",stats.attackTaps)
+            .putInt("autoSkillTaps",stats.skillTaps)
+            .putInt("autoZeroHp",stats.zeroHpObservations)
+            .putInt("autoLootTaps",stats.lootTaps)
             .putInt("autoSelections",stats.confirmedSelections)
             .putInt("autoDamageObservations",stats.damageObservations)
             .putInt("autoGestureLimit",stats.gestureLimit)
@@ -358,15 +487,31 @@ class CaptureService : Service() {
      * coordinates come from the proven MediaProjection inverse transform.
      */
     private fun dispatchAutoTap(
-        action: CombatTap, vision: VisionResult,
-        capturedWidth: Int, capturedHeight: Int, decision: TargetDecision
+        step: CombatStep, skillPoints: Map<Int,GameControlPoint>, vision: VisionResult,
+        capturedWidth: Int, capturedHeight: Int, decision: TargetDecision, receivedAt: Long
     ) {
+        val action = step.tap ?: return
         if (!autoCombat.running) return
+        if (!inputAuthorizedFor(sessionGame) || rotation() != captureRotation || SystemClock.elapsedRealtime() - receivedAt !in 0L..400L) {
+            stopAutoCombat("Игровое приложение или свежий кадр не подтверждены.")
+            return
+        }
         val controls = vision.controls ?: run {
             autoCombat.pause("координаты игровых кнопок отсутствуют")
             return
         }
-        val point = if (action == CombatTap.TARGET) controls.target else controls.attack
+        val point = when(action) {
+            CombatTap.TARGET -> controls.target
+            CombatTap.ATTACK -> controls.attack
+            CombatTap.LOOT -> skillPoints[5] ?: run {
+                autoCombat.pause("Образец кнопки подбора не подтверждён")
+                return
+            }
+            CombatTap.SKILL -> step.skillSlot?.let(skillPoints::get) ?: run {
+                autoCombat.pause("Образец кнопки навыка не подтверждён")
+                return
+            }
+        }
         val real = android.graphics.Point()
         @Suppress("DEPRECATION")
         (getSystemService(WINDOW_SERVICE) as android.view.WindowManager)
@@ -382,17 +527,20 @@ class CaptureService : Service() {
             return
         }
         val hpBefore = decision.targetHp
-        val gestureAt = SystemClock.elapsedRealtime()
         getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
             .putString("autoLastGesture",
                 "$action image=(${point.x},${point.y}) " +
                     "touch=(${mapped.point.x},${mapped.point.y}) " +
                     "${mapped.describe()}")
             .apply()
-        service.tap(mapped.point.x.toFloat(),mapped.point.y.toFloat()) { ok ->
+        if (SystemClock.elapsedRealtime()-receivedAt !in 0L..400L) {
+            stopAutoCombat("Кадр устарел перед касанием.")
+            return
+        }
+        service.tapGame(mapped.point.x.toFloat(),mapped.point.y.toFloat()) { ok ->
             Handler(mainLooper).post {
                 autoCombat.onGestureResult(
-                    SystemClock.elapsedRealtime(),action,ok,hpBefore
+                    SystemClock.elapsedRealtime(),action,ok,hpBefore,step.requestId
                 )
                 persistAutoStatus(SystemClock.elapsedRealtime())
             }
@@ -420,8 +568,9 @@ class CaptureService : Service() {
      * Requires a recognized game HUD AND both control-button shapes.
      */
     private fun tryArmedSingleTap(vision: VisionResult, decision: TargetDecision,
-        capturedWidth: Int, capturedHeight: Int) {
-        if (autoCombat.mode != CombatMode.OFF) return
+        capturedWidth: Int, capturedHeight: Int, receivedAt: Long) {
+        if (autoCombat.mode != CombatMode.OFF || rotation() != captureRotation ||
+            !inputAuthorizedFor(GameAppSelector.selected(this))) return
         val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
         val action = prefs.getString("testTapAction",null) ?: return
         val elapsed = SystemClock.elapsedRealtime()
@@ -488,8 +637,13 @@ class CaptureService : Service() {
                 mappingInfo + ", раскладка=${controls.layout}")
             .commit()
         if (!cleared) return
-        lastManualTapAt = elapsed
-        service.tap(tapPoint.x.toFloat(),tapPoint.y.toFloat()) { ok ->
+        val beforeTap = SystemClock.elapsedRealtime()
+        if (beforeTap >= deadline || beforeTap-receivedAt !in 0L..400L) {
+            prefs.edit().putString("testTapStatus","Кадр устарел; тестовое касание отменено.").apply()
+            return
+        }
+        lastManualTapAt = beforeTap
+        service.tapGame(tapPoint.x.toFloat(),tapPoint.y.toFloat()) { ok ->
             if (action == "ATTACK") {
                 if (ok) {
                     attackImpact.start(decision.targetHp,System.currentTimeMillis())
@@ -511,6 +665,42 @@ class CaptureService : Service() {
                     "; повторного касания не будет"
             ).apply()
         }
+    }
+
+    private fun diagnosticPngAllowed(): Boolean = android.os.Build.VERSION.SDK_INT >= 29 &&
+        getSharedPreferences("diagnostics",MODE_PRIVATE).getBoolean(PREF_DIAGNOSTIC_PNG,false)
+
+    /** Saved only on explicit request, in private cache; never sent or exported. */
+    private fun saveSkillReference(image: android.media.Image) {
+        val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+        val game = GameAppSelector.selected(this) ?: return
+        if (TestAccessibilityService.instance?.isGameForeground() != true) return
+        val finalFile = java.io.File(cacheDir,SkillCalibration.FILE)
+        val pending = java.io.File(cacheDir,SkillCalibration.FILE + ".pending")
+        prefs.edit().remove(SkillCalibration.CAPTURE_PACKAGE).apply()
+        try {
+            val w = image.width
+            val h = image.height
+            require(w in 480..5000 && h in 300..3000 && w > h && w.toLong()*h <= 10_000_000L)
+            val plane = image.planes[0]
+            val buffer = plane.buffer
+            require(plane.pixelStride >= 3 && (h-1).toLong()*plane.rowStride+(w-1).toLong()*plane.pixelStride+2 < buffer.limit())
+            val colors = IntArray(w*h)
+            for (y in 0 until h) for (x in 0 until w) {
+                val i = y*plane.rowStride+x*plane.pixelStride
+                colors[y*w+x] = android.graphics.Color.rgb(buffer.get(i).toInt() and 255,
+                    buffer.get(i+1).toInt() and 255,buffer.get(i+2).toInt() and 255)
+            }
+            val bmp = Bitmap.createBitmap(colors,w,h,Bitmap.Config.ARGB_8888)
+            try {
+                pending.outputStream().use { out -> check(bmp.compress(Bitmap.CompressFormat.PNG,100,out)) }
+            } finally { bmp.recycle() }
+            check(pending.renameTo(finalFile))
+            prefs.edit().putString(SkillCalibration.CAPTURE_PACKAGE,game)
+                .putString(SkillCalibration.CAPTURE_STATUS,"Кадр готов. Открой «Профиль навыков» и отметь кнопки.").apply()
+        } catch (_:Exception) {
+            prefs.edit().putString(SkillCalibration.CAPTURE_STATUS,"Не удалось сохранить кадр.").apply()
+        } finally { pending.delete() }
     }
 
     private fun saveSnapshot(
@@ -577,6 +767,8 @@ class CaptureService : Service() {
         } finally { bitmap?.recycle() }
     }
     override fun onDestroy() {
+        watch.removeCallbacks(watchdog)
+        TestAccessibilityService.projectionDisplayId = null
         stopAutoCombat("Захват остановлен — автобой выключен")
         if (::stopOverlay.isInitialized) stopOverlay.hide()
         targetNames.close()

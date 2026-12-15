@@ -71,7 +71,7 @@ class CombatStopOverlay(
             setOnClickListener {
                 // Prevent a double tap on STOP from immediately restarting combat.
                 val now = SystemClock.elapsedRealtime()
-                if (now-lastPressedAt < 1200L) return@setOnClickListener
+                if (!showingRunning && now-lastPressedAt < 1200L) return@setOnClickListener
                 lastPressedAt = now
                 if (showingRunning) onStop() else onStart()
             }

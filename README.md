@@ -1,3 +1,11 @@
+# Hawkeye Tablet 2.3
+
+[Установка, калибровка и границы версии](docs/HAWKEYE-TABLET-2.3.md).
+
+Текущая ветка: Android-планшет, локальный OCR, цель и атака, навыки и визуально подтверждаемый подбор. Ниже сохранено историческое описание диагностического прототипа.
+
+---
+
 # L2 KVADRA Test v0.4
 
 Android-only diagnostic observer for Pretech 1102 / KVADRA OS / L2Meta Interlude.

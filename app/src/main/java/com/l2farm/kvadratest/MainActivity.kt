@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
+import android.media.projection.MediaProjectionConfig
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -35,7 +36,6 @@ class MainActivity : Activity() {
     private lateinit var details: TextView
     private lateinit var stats: TextView
     private lateinit var overlayPermission: Button
-    private lateinit var accessibilityTestButton: Button
     private val requestCode = 100
     private val navy = Color.rgb(11, 20, 37)
     private val panel = Color.rgb(23, 37, 58)
@@ -51,7 +51,7 @@ class MainActivity : Activity() {
         }
 
     private fun smallButton(row: LinearLayout, label: String, action: () -> Unit): Button {
-        val isStop = label.contains("СТОП") || label == "ОСТАНОВИТЬ"
+        val isStop = label.startsWith("СТОП") || label == "ОСТАНОВИТЬ"
         val isStart = label.contains("ПУСК АВТОБОЯ")
         val btnColor = when {
             isStop -> Color.rgb(176, 48, 60)
@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "HAWKEYE    /    L2 KVADRA  v2.2"
+            text = "HAWKEYE    /    L2 KVADRA  v2.3"
             setTextColor(pale)
             textSize = 23f
             typeface = Typeface.DEFAULT_BOLD
@@ -115,6 +115,8 @@ class MainActivity : Activity() {
             setTextColor(pale)
             setPadding(18, 12, 18, 12)
             background = rounded(panel,Color.rgb(43, 73, 100))
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
             text = "Тест кнопок пока не запускался"
         }
         root.addView(quickStatus)
@@ -126,11 +128,43 @@ class MainActivity : Activity() {
         }
         root.addView(stats)
 
+        // Keep observation and combat stop visible while settings scroll.
+        val controlRow = newRow(root)
+        smallButton(controlRow, "НАЧАТЬ НАБЛЮДЕНИЕ") {
+            if (TestAccessibilityService.instance == null) {
+                quickStatus.text = "Сначала включи Hawkeye Tablet в специальных возможностях."
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                return@smallButton
+            }
+            val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            if (GameAppSelector.selected(this) == null) {
+                quickStatus.text = "Сначала выбери приложение игры в настройках."
+                return@smallButton
+            }
+            val capture = if (Build.VERSION.SDK_INT >= 34)
+                mgr.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+            else mgr.createScreenCaptureIntent()
+            startActivityForResult(capture, requestCode)
+        }
+        smallButton(controlRow, "ОБНОВИТЬ РЕЗУЛЬТАТ") { refresh() }
+        smallButton(controlRow, "ОСТАНОВИТЬ") {
+            startService(Intent(this, CaptureService::class.java)
+                .setAction(CaptureService.ACTION_STOP))
+            refresh()
+        }
+
+        val autoRow = newRow(root)
+        smallButton(autoRow, "ПУСК АВТОБОЯ") { confirmAutoStart() }
+        smallButton(autoRow, "СТОП АВТОБОЯ") { stopAutoCombat() }
+
+        val scroll = ScrollView(this).apply { isFillViewport = true }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
         val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
         val currentSettings = CombatSettings.safe(
-            prefs.getInt("durationMinutes",3),prefs.getLong("tapIntervalMs",3500L)
+            prefs.getInt("durationMinutes",3),prefs.getLong("tapIntervalMs",2000L)
         )
-        val options = newRow(root)
+        val options = newRow(body)
         val density = resources.displayMetrics.density
 
         fun settingColumn(title: String, initialProgress: Int,
@@ -183,29 +217,12 @@ class MainActivity : Activity() {
             { p -> prefs.edit().putLong("tapIntervalMs",500L+p*500L).apply() }
         )
 
-        // Important controls are ALWAYS visible. Only the long log scrolls.
-        val controlRow = newRow(root)
-        smallButton(controlRow, "НАЧАТЬ НАБЛЮДЕНИЕ") {
-            val mgr = getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            startActivityForResult(mgr.createScreenCaptureIntent(), requestCode)
-        }
-        smallButton(controlRow, "ОБНОВИТЬ РЕЗУЛЬТАТ") { refresh() }
-        smallButton(controlRow, "ОСТАНОВИТЬ") {
-            startService(Intent(this, CaptureService::class.java)
-                .setAction(CaptureService.ACTION_STOP))
-            refresh()
-        }
-
-        val autoRow = newRow(root)
-        smallButton(autoRow, "ПУСК АВТОБОЯ") { confirmAutoStart() }
-        smallButton(autoRow, "СТОП АВТОБОЯ") { stopAutoCombat() }
-
-        val testRow = newRow(root)
+        val testRow = newRow(body)
         smallButton(testRow, "ОДНО КАСАНИЕ «ЦЕЛЬ»") { armManualTap("TARGET") }
         smallButton(testRow, "ОДНО КАСАНИЕ «АТАКА»") { armManualTap("ATTACK") }
         smallButton(testRow, "ОТМЕНА ТЕСТА") { confirmCancellation() }
 
-        val overlayRow = newRow(root)
+        val overlayRow = newRow(body)
         overlayPermission = smallButton(
             overlayRow, "РАЗРЕШИТЬ ПЛАВАЮЩИЕ СТАРТ / СТОП"
         ) {
@@ -216,25 +233,23 @@ class MainActivity : Activity() {
                 Toast.LENGTH_SHORT).show()
         }
         smallButton(overlayRow, "ФИЛЬТР МОБОВ / OCR") { editTargetNames() }
-        root.addView(TextView(this).apply {
+        val modeRow = newRow(body)
+        smallButton(modeRow,"ПРИЛОЖЕНИЕ И РЕЖИМ") { editGameMode() }
+        smallButton(modeRow,"ПРОФИЛЬ НАВЫКОВ") { editSkills() }
+        body.addView(TextView(this).apply {
             text = "ПЛАВАЮЩЕЕ УПРАВЛЕНИЕ: СТАРТ без перехода в Hawkeye, " +
                 "СТОП во время фарма. При потере распознавания — защитная пауза."
             setTextColor(muted)
             textSize = 11f
             setPadding(4, 5, 4, 5)
         })
-        root.addView(TextView(this).apply {
+        body.addView(TextView(this).apply {
             text = "ОДИНОЧНЫЙ ТЕСТ: для «Атака» нужна подтверждённая живая цель."
             setTextColor(muted)
             textSize = 11f
             setPadding(4, 4, 4, 6)
         })
 
-        val scroll = ScrollView(this)
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = rounded(panel)
-        }
         details = TextView(this).apply {
             textSize = 13f
             setTextColor(pale)
@@ -254,16 +269,16 @@ class MainActivity : Activity() {
             clipboard.setPrimaryClip(ClipData.newPlainText("L2 target history", history))
             Toast.makeText(this, "История скопирована", Toast.LENGTH_SHORT).show()
         }
-        accessibilityTestButton = smallButton(extraRow, "ТЕСТ КАСАНИЯ В ПРИЛОЖЕНИИ") {
+        smallButton(extraRow, "ТЕСТ КАСАНИЯ В ПРИЛОЖЕНИИ") {
             val service = TestAccessibilityService.instance
             if (service == null) {
                 quickStatus.text = "Служба специальных возможностей выключена"
             } else {
                 val position = IntArray(2)
-                accessibilityTestButton.getLocationOnScreen(position)
+                quickStatus.getLocationOnScreen(position)
                 service.tap(
-                    position[0] + accessibilityTestButton.width / 2f,
-                    position[1] + accessibilityTestButton.height / 2f
+                    position[0] + quickStatus.width / 2f,
+                    position[1] + quickStatus.height / 2f
                 ) { ok ->
                     runOnUiThread {
                         quickStatus.text = if (ok) "Жест в приложении выполнен"
@@ -281,38 +296,154 @@ class MainActivity : Activity() {
 
     private fun editTargetNames() {
         val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
-        val field = android.widget.EditText(this).apply {
-            hint = "Ol Mahum Recruit, Hot Springs Yeti"
-            setText(prefs.getString("allowedTargetNames",""))
-            maxLines = 4
+        val fields = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32,8,32,8)
         }
+        fun field(title: String, key: String): android.widget.EditText {
+            fields.addView(TextView(this@MainActivity).apply { text = title })
+            val entry = android.widget.EditText(this@MainActivity).apply {
+                hint = "Ol Mahum Recruit, Hot Springs Yeti"
+                setText(prefs.getString(key,""))
+                maxLines = 4
+            }
+            fields.addView(entry)
+            return entry
+        }
+        val allow = field("Бить только (пусто: все, кроме исключений)","allowedTargetNames")
+        val deny = field("Исключить (имеет приоритет)","deniedTargetNames")
         AlertDialog.Builder(this)
             .setTitle("Фильтр названий целей")
-            .setMessage("Впиши точные английские имена мобов через запятую. " +
-                "Пустой список: обычный фарм. " +
-                "Нераспознанное имя блокирует автоатаку при включённом фильтре. " +
-                "Настройки вступят в силу при новом запуске автобоя.")
-            .setView(field)
+            .setMessage("Точные английские имена через запятую или с новой строки. " +
+                "Если задан фильтр, неизвестное имя блокирует атаку. Новый список применяется со следующего старта.")
+            .setView(fields)
             .setPositiveButton("Сохранить") { _,_ ->
-                prefs.edit().putString("allowedTargetNames",field.text.toString()).apply()
+                prefs.edit().putString("allowedTargetNames",allow.text.toString())
+                    .putString("deniedTargetNames",deny.text.toString()).apply()
                 refresh()
             }
-            .setNegativeButton("Отмена",null)
-            .show()
+            .setNegativeButton("Отмена",null).show()
+    }
+
+    private fun editGameMode() {
+        val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+        val canTap = prefs.getBoolean(CaptureService.PREF_GAME_INPUT,false)
+        val savePng = prefs.getBoolean(CaptureService.PREF_DIAGNOSTIC_PNG,false)
+        val options = arrayOf("Выбрать приложение игры",
+            if (canTap) "Перейти в режим наблюдения без касаний" else "Разрешить касания на тестовом стенде",
+            if (savePng) "Не сохранять диагностические PNG" else "Сохранять диагностические PNG в галерею",
+            "Настроить уведомление «Стоп боя»","Открыть специальные возможности")
+        AlertDialog.Builder(this)
+            .setTitle("Приложение и режим")
+            .setItems(options) { _, choice ->
+                when (choice) {
+                    0 -> GameAppSelector.show(this) { refresh() }
+                    1 -> {
+                        if (GameAppSelector.selected(this) == null) {
+                            quickStatus.text = "Сначала выбери приложение игры."
+                            return@setItems
+                        }
+                        if (canTap) {
+                            prefs.edit().putBoolean(CaptureService.PREF_GAME_INPUT,false)
+                                .remove("testTapAction").remove("testTapDeadline").apply()
+                            if (prefs.getBoolean("captureActive",false)) stopAutoCombat()
+                            refresh()
+                        } else {
+                            AlertDialog.Builder(this)
+                                .setTitle("Только разрешённая среда")
+                                .setMessage("Включай касания только в своей тестовой среде или там, " +
+                                    "где оператор игры явно разрешил автоматизацию. На мирах L2Meta, " +
+                                    "где запрещены сторонние программы, оставь наблюдение без касаний.")
+                                .setPositiveButton("Разрешаю для стенда") { _,_ ->
+                                    prefs.edit().putBoolean(CaptureService.PREF_GAME_INPUT,true).apply()
+                                    refresh()
+                                }.setNegativeButton("Отмена",null).show()
+                        }
+                    }
+                    2 -> {
+                        prefs.edit().putBoolean(CaptureService.PREF_DIAGNOSTIC_PNG,!savePng).apply()
+                        Toast.makeText(this,if (savePng) "Автосохранение выключено" else "PNG будут сохранены локально в галерею",Toast.LENGTH_SHORT).show()
+                    }
+                    4 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    3 -> {
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),104)
+                        } else {
+                            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE,packageName))
+                        }
+                    }
+                }
+            }.setNegativeButton("Закрыть",null).show()
+    }
+
+    private fun editSkills() {
+        val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+        val game = GameAppSelector.selected(this) ?: run {
+            quickStatus.text = "Сначала выбери приложение игры."; return
+        }
+        val existing = CombatProfile.parse(prefs.getString("combatSkills","").orEmpty()).encode()
+        val picked = IntArray(5) { if (SkillTemplate.parse(prefs.getString(SkillCalibration.key(game,it+1),null)) == null) 0 else 1 }
+        val items = arrayOf("Снять новый приватный кадр", "Порядок и интервалы: ${existing.ifBlank { "только обычная атака" }}",
+            *Array(4) { i -> "Навык ${i+1}: ${if(picked[i] != 0) "образец сохранён" else "не настроен"}" },
+            "Подбор: ${if(picked[4]!=0) "образец сохранён" else "выключен"}",
+            "Удалить кадр калибровки")
+        AlertDialog.Builder(this)
+            .setTitle("Навыки Hawkeye")
+            .setItems(items) { _, i ->
+                when (i) {
+                    0 -> if (!prefs.getBoolean("captureActive",false) || prefs.getBoolean("autoRunning",false)) {
+                        quickStatus.text = "Останови автобой и включи наблюдение перед калибровкой."
+                    } else {
+                        startService(Intent(this,CaptureService::class.java).setAction(CaptureService.ACTION_SKILL_REFERENCE))
+                        quickStatus.text = "Открой игру на 25 секунд. Дождись, пока кнопки навыков будут готовы."
+                    }
+                    1 -> {
+                        val input = android.widget.EditText(this).apply {
+                            setText(existing)
+                            hint = "2:12,1:8"
+                            setSingleLine()
+                        }
+                        val d = AlertDialog.Builder(this).setTitle("Порядок и интервалы")
+                            .setMessage("Формат слот:секунды, например 2:12,1:8. Слева самый приоритетный, " +
+                                "слоты 1–4, 1–3600 секунд. Обычная атака всегда первой. " +
+                                "Профиль применяется со следующего старта.")
+                            .setView(input).setPositiveButton("Сохранить",null)
+                            .setNegativeButton("Отмена",null).create()
+                        d.show()
+                        d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                            val parsed = CombatProfile.parseOrNull(input.text.toString())
+                            if (parsed == null) input.error = "Неверный формат или повтор слота"
+                            else { prefs.edit().putString("combatSkills",parsed.encode()).apply(); d.dismiss() }
+                        }
+                    }
+                    in 2..6 -> SkillCalibration.choosePoint(this,game,i-1) { quickStatus.text = it }
+                    7 -> {
+                        java.io.File(cacheDir,SkillCalibration.FILE).delete()
+                        prefs.edit().remove(SkillCalibration.CAPTURE_PACKAGE)
+                            .remove(SkillCalibration.CAPTURE_STATUS).apply()
+                        quickStatus.text = "Кадр удалён. Сохранённые образцы кнопок остались."
+                    }
+                }
+            }.setNegativeButton("Закрыть",null).show()
     }
 
     private fun confirmAutoStart() {
         val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+        if (GameAppSelector.selected(this) == null || !prefs.getBoolean(CaptureService.PREF_GAME_INPUT,false)) {
+            quickStatus.text = "Наблюдение не отправляет касания. Для разрешённого стенда открой «Приложение и режим»."
+            return
+        }
         if (!prefs.getBoolean("captureActive",false)) {
             quickStatus.text = "Сначала разреши захват экрана через «Начать наблюдение»"
             return
         }
         if (TestAccessibilityService.instance == null) {
-            quickStatus.text = "Включи L2 KVADRA в специальных возможностях"
+            quickStatus.text = "Включи Hawkeye Tablet в специальных возможностях"
             return
         }
         val settings = CombatSettings.safe(
-            prefs.getInt("durationMinutes",3),prefs.getLong("tapIntervalMs",3500L)
+            prefs.getInt("durationMinutes",3),prefs.getLong("tapIntervalMs",2000L)
         )
         AlertDialog.Builder(this)
             .setTitle("Запустить Hawkeye?")
@@ -322,7 +453,8 @@ class MainActivity : Activity() {
                 "Расчётный предел жестов: ${settings.maxGestures} (по времени и интервалу). " +
                 "Число попыток найти цель не ограничено. " +
                 "Фильтр: ${prefs.getString("allowedTargetNames","").orEmpty().ifBlank { "все цели" }}. " +
-                "Выбор цели → одна атака → контроль HP → следующая цель. " +
+                "Исключения: ${prefs.getString("deniedTargetNames","").orEmpty().ifBlank { "нет" }}. " +
+                "Настроенные навыки идут после обычной атаки и подтверждения урона. " +
                 "При ошибках — защитная пауза. " +
                 "СТОП — на экране, в уведомлении и поверх игры при разрешении."
             )
@@ -363,6 +495,10 @@ class MainActivity : Activity() {
 
     private fun armManualTap(action: String) {
         val prefs = getSharedPreferences("diagnostics", MODE_PRIVATE)
+        if (!prefs.getBoolean(CaptureService.PREF_GAME_INPUT,false) || GameAppSelector.selected(this) == null) {
+            quickStatus.text = "Тест касания игры доступен только в явно разрешённом режиме."
+            return
+        }
         val mode = prefs.getString("autoMode","OFF")
         if (mode != "OFF") {
             quickStatus.text = "Для ручного теста сначала нажми «СТОП АВТОБОЯ»"
@@ -410,7 +546,10 @@ class MainActivity : Activity() {
             "ЦЕЛИ ${p.getInt("autoSelections",0)}   |   " +
             "ПОИСК ${p.getInt("autoTargetTaps",0)}   |   " +
             "АТАКИ ${p.getInt("autoAttackTaps",0)}   |   " +
-            "УРОН ${p.getInt("autoDamageObservations",0)}"
+            "УРОН ${p.getInt("autoDamageObservations",0)}   |   " +
+            "НАВЫКИ ${p.getInt("autoSkillTaps",0)}   |   " +
+            "0% ${p.getInt("autoZeroHp",0)}   |   " +
+            "ЛУТ ${p.getInt("autoLootTaps",0)}"
         if (::overlayPermission.isInitialized) overlayPermission.text =
             if(Settings.canDrawOverlays(this)) "ПЛАВАЮЩИЕ СТАРТ / СТОП: РАЗРЕШЕНЫ"
             else "РАЗРЕШИТЬ ПЛАВАЮЩИЕ СТАРТ / СТОП"
@@ -427,8 +566,17 @@ class MainActivity : Activity() {
             ?: "Переходов пока нет"
         val autoHistory = p.getString("autoHistory","Нет событий") ?: "Нет событий"
         val lastAutoTap = p.getString("autoLastGesture","Нет") ?: "Нет"
-        details.text = "OCR ЦЕЛИ: ${p.getString("targetNameOCR","?")}\n" +
+        val modePrefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+        val inputMode = if (modePrefs.getBoolean(CaptureService.PREF_GAME_INPUT,false))
+            "Разрешённый стенд" else "Наблюдение без касаний"
+        val chosenGame = GameAppSelector.selected(this) ?: "не выбрано"
+        val reference = modePrefs.getString(SkillCalibration.CAPTURE_STATUS,"Кадр калибровки не снят")
+        details.text = "ПРИЛОЖЕНИЕ: $chosenGame\nРЕЖИМ: $inputMode\nКАЛИБРОВКА: $reference\n\n" + "OCR ЦЕЛИ: ${p.getString("targetNameOCR","?")}\n" +
             "ФИЛЬТР (при новом запуске): ${p.getString("allowedTargetNames","").orEmpty().ifBlank { "все цели" }}\n" +
+            "ИСКЛЮЧЕНИЯ: ${p.getString("deniedTargetNames","").orEmpty().ifBlank { "нет" }}\n" +
+            "РУЧНОЙ ТЕСТ: $testStatus\n" +
+            (if (reason != null) "Причина: $reason\n" else "") +
+            (if (attackFeedback != null) "Проверка атаки: $attackFeedback\n" else "") +
             "ПОСЛЕДНИЙ КАДР\n$last\n" +
             "Пропущено UI: ${p.getInt("skippedUiFrames", 0)}, " +
             "отклонено HUD: ${p.getInt("rejectedFrames", 0)}\n\n" +

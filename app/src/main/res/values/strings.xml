@@ -1,1 +1,4 @@
-<resources><string name="app_name">L2 KVADRA Test</string><string name="accessibility_description">Проверка программного касания внутри тестового приложения</string></resources>
+<resources>
+  <string name="app_name">L2 KVADRA Test</string>
+  <string name="accessibility_description">Hawkeye проверяет только имя пакета активного окна, не читает текст и не обходит дерево элементов. Выполняет игровые касания после запуска в выбранной игре и диагностический жест в самом Hawkeye. Захват экрана разрешается отдельно.</string>
+</resources>

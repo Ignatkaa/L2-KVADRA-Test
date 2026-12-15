@@ -12,10 +12,17 @@ object TargetNamePolicy {
     fun parse(text: String): Set<String> =
         text.split(',', ';', '\n').map(::normalize).filter { it.isNotBlank() }.toSet()
 
-    fun decide(allowed: Set<String>, currentName: String?): TargetNameGate {
-        if (allowed.isEmpty()) return TargetNameGate.UNRESTRICTED
+    /** Both lists contain normalized names from parse(). A denial always wins. */
+    fun decide(
+        allowed: Set<String>,
+        currentName: String?,
+        denied: Set<String> = emptySet()
+    ): TargetNameGate {
+        if (allowed.isEmpty() && denied.isEmpty()) return TargetNameGate.UNRESTRICTED
         val name = currentName?.let(::normalize)?.takeIf { it.isNotBlank() }
             ?: return TargetNameGate.WAIT
-        return if (name in allowed) TargetNameGate.ALLOWED else TargetNameGate.REJECTED
+        if (name in denied) return TargetNameGate.REJECTED
+        return if (allowed.isEmpty() || name in allowed) TargetNameGate.ALLOWED
+            else TargetNameGate.REJECTED
     }
 }

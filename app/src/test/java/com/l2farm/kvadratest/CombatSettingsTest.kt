@@ -17,7 +17,9 @@ class CombatSettingsTest {
 
     @Test fun perSessionMaxGesturesScalesToAllowFullLongRun() {
         assertEquals(31,CombatSettings.safe(1,2000L).maxGestures)
-        assertEquals(52,CombatSettings().maxGestures)
+        assertEquals(2000L,CombatSettings().tapIntervalMs)
+        assertEquals(91,CombatSettings().maxGestures)
+        assertEquals(52,CombatSettings(3,3500L).maxGestures)
         assertEquals(3601,CombatSettings.safe(120,2000L).maxGestures)
         assertEquals(14401,CombatSettings.safe(120,500L).maxGestures)
         assertEquals(7201,CombatSettings.safe(120,1000L).maxGestures)

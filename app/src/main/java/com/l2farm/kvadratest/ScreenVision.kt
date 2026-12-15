@@ -78,7 +78,11 @@ object ScreenVision {
                 panelEvidence?.position
             )
         } else null
-        val targetHp = targetReading?.percent
+        // Zero requires positive visual evidence of the literal 0% label.
+        // A missing bar by itself must stay null, not be treated as a kill.
+        val explicitZero = targetPanel && targetReading?.percent == null &&
+            TargetZeroDetector.matches(width, height, panelEvidence?.position, ::packedRgb)
+        val targetHp = if (explicitZero) 0 else targetReading?.percent
         val observation = FarmObservation(
             hp = null, mp = null,
             targetVisible = targetPanel, targetHp = targetHp
@@ -93,6 +97,7 @@ object ScreenVision {
             "frameLeft=${panelEvidence?.left?.let { "${it.topPercent}/${it.leftPercent}/${it.rightPercent}" } ?: "?"} " +
             "frameRight=${panelEvidence?.right?.let { "${it.topPercent}/${it.leftPercent}/${it.rightPercent}" } ?: "?"} " +
             "target=${targetHp ?: "?"} " +
+            "explicitZero=$explicitZero " +
             "targetRegion=${targetReading?.position ?: "?"} " +
             "targetHits=${measured?.hits ?: 0} " +
             "targetRun=${measured?.continuity ?: 0} " +

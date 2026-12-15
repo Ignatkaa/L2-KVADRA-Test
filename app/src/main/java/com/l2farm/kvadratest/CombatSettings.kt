@@ -7,7 +7,7 @@ package com.l2farm.kvadratest
  */
 data class CombatSettings(
     val durationMinutes: Int = 3,
-    val tapIntervalMs: Long = 3500L
+    val tapIntervalMs: Long = 2000L
 ) {
     val durationMs: Long get() = durationMinutes.toLong() * 60_000L
 
@@ -46,5 +46,8 @@ data class CombatStatistics(
     val damageObservations: Int,
     val lostPanels: Int,
     val attemptedGestures: Int,
-    val gestureLimit: Int
+    val gestureLimit: Int,
+    val skillTaps: Int = 0,
+    val zeroHpObservations: Int = 0,
+    val lootTaps: Int = 0
 )

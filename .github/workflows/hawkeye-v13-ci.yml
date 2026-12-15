@@ -1,8 +1,8 @@
-name: Hawkeye v2.2 Visual Target CI
+name: Hawkeye Tablet CI
 
 on:
   push:
-    branches: [main, feature/hawkeye-v13-bar-diagnostics]
+    branches: [main, feature/hawkeye-v13-bar-diagnostics, feature/hawkeye-tablet-2-3]
   pull_request:
   workflow_dispatch:
 
@@ -31,6 +31,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: L2KVADRA-Hawkeye-v2.2-visual-target-debug
+          name: Hawkeye-Tablet-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
