@@ -43,6 +43,7 @@ class AutoCombatController {
     private var damageObserved = false
     private var unknownHpSince = 0L
     private var uiSince = 0L
+    private var unknownNameSince: Long? = null
 
     val running get() = mode != CombatMode.OFF && mode != CombatMode.PAUSED
 
@@ -72,6 +73,7 @@ class AutoCombatController {
         damageObserved = false
         unknownHpSince = 0L
         uiSince = 0L
+        unknownNameSince = null
     }
 
     fun stop(reason: String = "Автобой остановлен вручную") {
@@ -115,7 +117,8 @@ class AutoCombatController {
         controlsVisible: Boolean,
         panel: Boolean,
         targetHp: Int?,
-        targetDecision: TargetAction
+        targetDecision: TargetAction,
+        nameGate: TargetNameGate = TargetNameGate.UNRESTRICTED
     ): CombatStep {
         timeCheck(now)
         if (!running) return CombatStep(null, status, mode)
@@ -149,10 +152,37 @@ class AutoCombatController {
         }
         if (!running) return CombatStep(null,status,mode)
 
+        val canAttackByName = nameGate == TargetNameGate.ALLOWED ||
+            nameGate == TargetNameGate.UNRESTRICTED
+        if (panel && nameGate == TargetNameGate.WAIT &&
+            mode != CombatMode.WATCH_ATTACK) {
+            if (unknownNameSince == null) unknownNameSince = now
+            if (now - (unknownNameSince ?: now) >= 12_000L)
+                pause("не удалось подтвердить имя цели для фильтра")
+            return CombatStep(null,status,mode)
+        } else unknownNameSince = null
+        // Explicitly rejected live targets may be cycled via the existing
+        // verified Target button; unknown text never authorizes an attack.
+        if (panel && nameGate == TargetNameGate.REJECTED) {
+            if (mode == CombatMode.WATCH_ATTACK) {
+                pause("имя выбранной цели изменилось или не входит в фильтр")
+                return CombatStep(null,status,mode)
+            }
+            if (mode == CombatMode.READY_ATTACK) {
+                mode = CombatMode.SEARCH
+                phaseSince = now
+            }
+            if (mode == CombatMode.SEARCH && targetValid >= 2 &&
+                controlsStable >= 2 && targetDecision == TargetAction.ATTACK &&
+                now - lastGestureAt >= settings.tapIntervalMs) {
+                return send(CombatTap.TARGET,now,"Цель вне фильтра — выбираю другую")
+            }
+        }
+
         when (mode) {
             CombatMode.SEARCH -> {
                 if (panel) {
-                    if (targetValid >= 2 && targetDecision == TargetAction.ATTACK) {
+                    if (canAttackByName && targetValid >= 2 && targetDecision == TargetAction.ATTACK) {
                         mode = CombatMode.READY_ATTACK
                         phaseSince = now
                         confirmedSelections++
@@ -166,7 +196,7 @@ class AutoCombatController {
                 }
             }
             CombatMode.WAIT_TARGET -> {
-                if (panel && targetValid >= 2 && targetDecision == TargetAction.ATTACK) {
+                if (panel && canAttackByName && targetValid >= 2 && targetDecision == TargetAction.ATTACK) {
                     mode = CombatMode.READY_ATTACK
                     phaseSince = now
                     confirmedSelections++
@@ -184,7 +214,7 @@ class AutoCombatController {
                     status = "Цель пропала перед атакой; ищу следующую"
                     return CombatStep(null,status,mode)
                 }
-                if (targetValid >= 2 && targetDecision == TargetAction.ATTACK &&
+                if (canAttackByName && targetValid >= 2 && targetDecision == TargetAction.ATTACK &&
                     controlsStable >= 2 && now - lastGestureAt >= settings.tapIntervalMs &&
                     now - phaseSince >= minOf(750L,settings.tapIntervalMs))
                     return send(CombatTap.ATTACK, now,
