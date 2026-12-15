@@ -33,25 +33,33 @@ class TargetNameRecognizer : AutoCloseable {
         status = "Нет подтверждённой панели"
     }
 
-    fun observe(image: Image, position: TargetBarPosition?): String? {
+    fun observe(image: Image, position: TargetBarPosition?,
+                goldViewport: KvadraGoldHud.Viewport? = null): String? {
         if (closed || position == null) {
             clear()
             return null
         }
         // Calibrated to the two target panels in the user's 2000x1110 PNGs.
         // Exclude the gold border, HP strip, info and close buttons.
-        val left = if (position == TargetBarPosition.LEFT_755) 757 else 983
-        val width = 320
+        val left = when (position) {
+            TargetBarPosition.LEFT_755 -> 757
+            TargetBarPosition.RIGHT_980 -> 983
+            TargetBarPosition.KVADRA_GOLD -> 1057
+        }
+        val viewport = if(position == TargetBarPosition.KVADRA_GOLD)
+            goldViewport ?: run { clear(); return null }
+        else null
+        val width = if(viewport == null) 320 else 270
         val height = 37
-        val top = 27
+        val top = if(viewport == null) 27 else 33
         val plane = image.planes[0]
         val buffer = plane.buffer
         val mask = IntArray(width * height)
         var ink = 0
         for (y in 0 until height) {
-            val py = ((top+y).toLong()*image.height/1110).toInt()
+            val py = viewport?.y(top+y) ?: ((top+y).toLong()*image.height/1110).toInt()
             for (x in 0 until width) {
-                val px = ((left+x).toLong()*image.width/2000).toInt()
+                val px = viewport?.x(left+x) ?: ((left+x).toLong()*image.width/2000).toInt()
                 val off = py.toLong()*plane.rowStride+px.toLong()*plane.pixelStride
                 if (off < 0 || off+2 >= buffer.limit()) {
                     clear()

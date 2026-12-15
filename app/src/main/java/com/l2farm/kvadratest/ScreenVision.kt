@@ -7,7 +7,8 @@ data class VisionResult(
     val diagnostics: String,
     val gameHud: Boolean,
     val controls: GameControls?,
-    val targetPosition: TargetBarPosition? = null
+    val targetPosition: TargetBarPosition? = null,
+    val goldViewport: KvadraGoldHud.Viewport? = null
 )
 
 /**
@@ -57,6 +58,19 @@ object ScreenVision {
             val g = buffer.get(i + 1).toInt() and 255
             val b = buffer.get(i + 2).toInt() and 255
             return (r shl 16) or (g shl 8) or b
+        }
+        val modern = KvadraGoldHud.detect(width,height,::packedRgb)
+        if (modern != null) {
+            val c = modern.controls
+            val position = if (modern.panel) TargetBarPosition.KVADRA_GOLD else null
+            return VisionResult(
+                FarmObservation(null,null,modern.panel,modern.hp),
+                "gameHud=true targetPanel=${modern.panel} panelPosition=${position ?: "?"} " +
+                    "target=${modern.hp ?: "?"} explicitZero=false controls=${c.layout} " +
+                    "targetButton=${c.target.x},${c.target.y} attackButton=${c.attack.x},${c.attack.y} " +
+                    "viewport=${modern.viewport.label} projectionTouch=${modern.viewport.touchEligible}",
+                true,c.takeIf { modern.viewport.touchEligible },position,modern.viewport
+            )
         }
         val controls = if (gameHud)
             GameControlsDetector.detect(width, height, ::packedRgb)

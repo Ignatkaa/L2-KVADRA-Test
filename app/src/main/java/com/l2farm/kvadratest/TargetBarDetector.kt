@@ -4,7 +4,7 @@ package com.l2farm.kvadratest
  * L2Meta moves the top-centre target panel between two horizontal positions.
  * Both positions were measured from real 2000x1110 game PNG captures.
  */
-enum class TargetBarPosition { LEFT_755, RIGHT_980 }
+enum class TargetBarPosition { LEFT_755, RIGHT_980, KVADRA_GOLD }
 
 data class TargetHpReading(
     val percent: Int?,

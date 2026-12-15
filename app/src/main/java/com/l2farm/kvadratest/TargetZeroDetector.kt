@@ -19,6 +19,7 @@ object TargetZeroDetector {
         val center = when (position) {
             TargetBarPosition.LEFT_755 -> 916
             TargetBarPosition.RIGHT_980 -> 1141
+            TargetBarPosition.KVADRA_GOLD -> return false
             null -> return false
         }
         // Both horizontal samples lie above the text. Require the actual

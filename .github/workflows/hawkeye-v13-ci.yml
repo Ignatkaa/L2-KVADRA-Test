@@ -2,7 +2,7 @@ name: Hawkeye Tablet CI
 
 on:
   push:
-    branches: [main, feature/hawkeye-v13-bar-diagnostics, feature/hawkeye-tablet-2-3]
+    branches: [main, feature/hawkeye-v13-bar-diagnostics, feature/hawkeye-tablet-2-3, feature/hawkeye-tablet-2-4]
   pull_request:
   workflow_dispatch:
 

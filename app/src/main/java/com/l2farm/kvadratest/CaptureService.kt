@@ -336,7 +336,7 @@ class CaptureService : Service() {
                             return@setOnImageAvailableListener
                         }
                         val o = vision.observation
-                        val recognizedName = targetNames.observe(img, vision.targetPosition)
+                        val recognizedName = targetNames.observe(img, vision.targetPosition, vision.goldViewport)
                         val nameGate = TargetNamePolicy.decide(allowedNames, recognizedName, deniedNames)
                         if (skillCaptureUntil > 0L && getSharedPreferences("diagnostics",MODE_PRIVATE)
                                 .contains("testTapAction")) skillCaptureUntil = 0L
@@ -516,6 +516,10 @@ class CaptureService : Service() {
         @Suppress("DEPRECATION")
         (getSystemService(WINDOW_SERVICE) as android.view.WindowManager)
             .defaultDisplay.getRealSize(real)
+        if (vision.goldViewport != null && (real.x != 2000 || real.y != 1200)) {
+            autoCombat.pause("физический размер экрана не совпадает с раскладкой KVADRA")
+            return
+        }
         val mapped = TouchCoordinateMapper.map(
             point,capturedWidth,capturedHeight,real.x,real.y
         ) ?: run {
@@ -614,6 +618,11 @@ class CaptureService : Service() {
         val windowManager = getSystemService(WINDOW_SERVICE) as android.view.WindowManager
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealSize(real)
+        if (vision.goldViewport != null && (real.x != 2000 || real.y != 1200)) {
+            prefs.edit().putString("testTapBlockedReason",
+                "Физический размер экрана не совпадает с раскладкой KVADRA").apply()
+            return
+        }
         val mapping = TouchCoordinateMapper.map(
             coordinate, capturedWidth, capturedHeight, real.x, real.y
         )
