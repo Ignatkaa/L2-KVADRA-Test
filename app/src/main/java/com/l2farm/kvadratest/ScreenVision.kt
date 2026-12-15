@@ -6,7 +6,8 @@ data class VisionResult(
     val observation: FarmObservation,
     val diagnostics: String,
     val gameHud: Boolean,
-    val controls: GameControls?
+    val controls: GameControls?,
+    val targetPosition: TargetBarPosition? = null
 )
 
 /**
@@ -101,6 +102,6 @@ object ScreenVision {
             "controls=${controls?.layout ?: "?"} " +
             "targetButton=${controls?.target?.let { "${it.x},${it.y}" } ?: "?"} " +
             "attackButton=${controls?.attack?.let { "${it.x},${it.y}" } ?: "?"}"
-        return VisionResult(observation, diagnostics, gameHud, controls)
+        return VisionResult(observation, diagnostics, gameHud, controls, panelEvidence?.position)
     }
 }
