@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "HAWKEYE    /    L2 KVADRA  v2.5"
+            text = "HAWKEYE    /    L2 KVADRA  v2.6"
             setTextColor(pale)
             textSize = 23f
             typeface = Typeface.DEFAULT_BOLD
@@ -459,6 +459,10 @@ class MainActivity : Activity() {
         val settings = CombatSettings.safe(
             prefs.getInt("durationMinutes",3),prefs.getLong("tapIntervalMs",2000L)
         )
+        val allowTown = android.widget.CheckBox(this).apply {
+            text = "После смерти: один раз «В город», затем стоп"
+            isChecked = false
+        }
         AlertDialog.Builder(this)
             .setTitle("Запустить Hawkeye?")
             .setMessage(
@@ -469,12 +473,15 @@ class MainActivity : Activity() {
                 "Фильтр: ${prefs.getString("allowedTargetNames","").orEmpty().ifBlank { "все цели" }}. " +
                 "Исключения: ${prefs.getString("deniedTargetNames","").orEmpty().ifBlank { "нет" }}. " +
                 "Настроенные навыки идут после обычной атаки и подтверждения урона. " +
+
                 "При ошибках — защитная пауза. " +
                 "СТОП — на экране, в уведомлении и поверх игры при разрешении."
             )
+            .setView(allowTown)
             .setPositiveButton("ПУСК") { _,_ ->
                 startService(Intent(this,CaptureService::class.java)
-                    .setAction(CaptureService.ACTION_AUTO_START))
+                    .setAction(CaptureService.ACTION_AUTO_START)
+                    .putExtra(CaptureService.EXTRA_AUTO_TOWN,allowTown.isChecked))
                 quickStatus.text = "Автобой запускается. Переключись в L2Meta."
             }
             .setNegativeButton("Отмена",null).show()
@@ -589,6 +596,8 @@ class MainActivity : Activity() {
             "ФИЛЬТР (при новом запуске): ${p.getString("allowedTargetNames","").orEmpty().ifBlank { "все цели" }}\n" +
             "ИСКЛЮЧЕНИЯ: ${p.getString("deniedTargetNames","").orEmpty().ifBlank { "нет" }}\n" +
             "РУЧНОЙ ТЕСТ: $testStatus\n" +
+            ((p.getString("townResult",null) ?: p.getString("deathStatus",null))
+                ?.let { "ВОЗРОЖДЕНИЕ: $it\n" } ?: "") +
             (if (reason != null) "Причина: $reason\n" else "") +
             (if (attackFeedback != null) "Проверка атаки: $attackFeedback\n" else "") +
             "ВИЗУАЛЬНЫЙ ПОИСК · последнее наблюдение, без касаний\n" +

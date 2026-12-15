@@ -25,6 +25,7 @@ class CaptureService : Service() {
         const val ACTION_SNAPSHOT = "com.l2farm.kvadratest.SNAPSHOT"
         const val ACTION_AUTO_START = "com.l2farm.kvadratest.AUTO_START"
         const val ACTION_SKILL_REFERENCE = "com.l2farm.kvadratest.SKILL_REFERENCE"
+        const val EXTRA_AUTO_TOWN = "com.l2farm.kvadratest.ONE_TOWN_ON_DEATH"
         const val PREF_GAME_INPUT = GameAppSelector.PREF_GAME_INPUT
         const val PREF_DIAGNOSTIC_PNG = GameAppSelector.PREF_DIAGNOSTIC_PNG
         const val ACTION_AUTO_STOP = "com.l2farm.kvadratest.AUTO_STOP"
@@ -54,6 +55,11 @@ class CaptureService : Service() {
     private val targetHistory = TargetTransitionHistory()
     private val attackImpact = AttackImpactMonitor()
     private val autoCombat = AutoCombatController()
+    private val townGate = TownReturnGate()
+    private var townSessionId = 0L
+    private var townOptedIn = false
+    private var firstDeathAt = -1L
+    private var lastDeathAt = -1L
     private val targetNames = TargetNameRecognizer()
     private var allowedNames: Set<String> = emptySet()
     private var deniedNames: Set<String> = emptySet()
@@ -90,6 +96,10 @@ class CaptureService : Service() {
                 if (autoCombat.running && !stopControlAvailable())
                     stopAutoCombat("Недоступны кнопки остановки. Автобой остановлен.")
                 autoCombat.timeCheck(now)
+                if (autoCombat.running && firstDeathAt >= 0 &&
+                    (now-lastDeathAt > 1_500L ||
+                        now-firstDeathAt > autoCombat.configuredSettings().tapIntervalMs+2_000L))
+                    stopAutoCombat("Подтверждение окна смерти истекло; «В город» не нажато.")
                 if (autoCombat.running && !inputAuthorizedFor(sessionGame)) {
                     stopAutoCombat("Автобой выключен: разрешение на игровые касания отключено")
                 } else if (autoCombat.running && sessionSawGame &&
@@ -206,7 +216,13 @@ class CaptureService : Service() {
                 sessionSawGame = false
                 lastGameFrameAt = 0L
                 targetNames.clear()
-                autoCombat.start(SystemClock.elapsedRealtime(),settings,profile)
+                val autoStart = SystemClock.elapsedRealtime()
+                autoCombat.start(autoStart,settings,profile)
+                townSessionId++
+                townOptedIn = intent.getBooleanExtra(EXTRA_AUTO_TOWN,false)
+                firstDeathAt = -1L
+                lastDeathAt = -1L
+                townGate.start(townSessionId,autoStart,autoStart+settings.durationMs,townOptedIn)
                 failureSnapshotSaved = false
                 prefs.edit().remove("failureSnapshot")
                     .remove("failureSnapshotFrame").apply()
@@ -214,7 +230,7 @@ class CaptureService : Service() {
                 autoHistory.clear()
                 lastAutoStatus = ""
                 prefs.edit().remove("testTapAction").remove("testTapDeadline")
-                    .remove("autoLastGesture")
+                    .remove("autoLastGesture").remove("deathStatus").remove("townResult")
                     .putString("autoHistory","")
                     .putString("overlayStatus",if(stopOverlay.available)
                         "Плавающие СТАРТ / СТОП доступны" else
@@ -233,7 +249,8 @@ class CaptureService : Service() {
         if (code != Activity.RESULT_OK || data == null) { stopSelf(); return START_NOT_STICKY }
         startedAt = System.currentTimeMillis()
         mobScanAt = -1_000L
-        getSharedPreferences("diagnostics",MODE_PRIVATE).edit().remove("visualMobScan").apply()
+        getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
+            .remove("visualMobScan").remove("deathStatus").remove("townResult").apply()
         startedAtElapsed = SystemClock.elapsedRealtime()
         snapshotSaved = false
         failureSnapshotSaved = false
@@ -270,7 +287,7 @@ class CaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = Notification.Builder(this,CHANNEL)
-            .setContentTitle("L2 Hawkeye 2.5")
+            .setContentTitle("L2 Hawkeye 2.6")
             .setContentText("Анализ кадров активен; вернитесь в L2Meta")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .addAction(Notification.Action.Builder(
@@ -339,6 +356,15 @@ class CaptureService : Service() {
                         }
                         expireArmedTapIfNeeded()
                         autoCombat.timeCheck(SystemClock.elapsedRealtime())
+                        val vision = ScreenVision.inspect(img)
+                        if (vision.death != null) {
+                            handleDeath(vision.death,img.width,img.height,receivedAt)
+                            return@setOnImageAvailableListener
+                        }
+                        if (firstDeathAt >= 0) {
+                            stopAutoCombat("Окно смерти исчезло до подтверждения; касаний нет.")
+                            return@setOnImageAvailableListener
+                        }
                         val plane = img.planes[0]
                         val buf = plane.buffer
                         fun pale(xx:Int, yy:Int):Boolean {
@@ -364,7 +390,6 @@ class CaptureService : Service() {
                                     "На экране Hawkeye — переключитесь в L2Meta")
                                 .apply()
                         } else {
-                        val vision = ScreenVision.inspect(img)
                         if (!vision.gameHud) {
                             targetNames.clear()
                             autoCombat.onFrame(
@@ -492,10 +517,81 @@ class CaptureService : Service() {
         return START_NOT_STICKY
     }
     private fun stopAutoCombat(reason: String) {
+        townGate.interrupt(townSessionId)
+        firstDeathAt = -1L
+        lastDeathAt = -1L
+        townOptedIn = false
         getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
             .remove("testTapAction").remove("testTapDeadline").apply()
         autoCombat.stop(reason)
         persistAutoStatus(SystemClock.elapsedRealtime())
+    }
+
+    private fun handleDeath(e: DeathDialogDetector.Evidence,w: Int,h: Int,frameAt: Long) {
+        targetNames.clear()
+        targetTracker.reset()
+        skillCaptureUntil = 0L
+        val prefs = getSharedPreferences("diagnostics",MODE_PRIVATE)
+        val status = when {
+            e.deathDialog && e.townButton -> "Вы погибли: кнопка «В город» распознана"
+            e.deathDialog -> "Вы погибли: «В город» не подтверждена"
+            else -> "Признаки окна смерти: боевые касания заблокированы"
+        }
+        if (prefs.getString("deathStatus",null) != status || prefs.contains("testTapAction"))
+            prefs.edit().putString("deathStatus",status)
+                .remove("testTapAction").remove("testTapDeadline")
+                .putString("testTapBlockedReason","Окно смерти: тест касания отменён")
+                .putString("last",status)
+                .apply()
+        if (!autoCombat.running) return
+        val now = SystemClock.elapsedRealtime()
+        val point = e.townPoint
+        if (!townOptedIn ||
+            !e.deathDialog || !e.townButton || point == null ||
+            e.viewport !in setOf("full","pillarbox") ||
+            !inputAuthorizedFor(sessionGame) || !stopControlAvailable() ||
+            rotation() != captureRotation || now-frameAt !in 0L..400L) {
+            stopAutoCombat("Распознано окно смерти. «В город» не нажато.")
+            return
+        }
+        if (firstDeathAt < 0) firstDeathAt = frameAt
+        else if (frameAt-lastDeathAt !in 0L..1_500L ||
+            frameAt-firstDeathAt > autoCombat.configuredSettings().tapIntervalMs+2_000L) {
+            stopAutoCombat("Потеряно подтверждение окна смерти; «В город» не нажато.")
+            return
+        }
+        lastDeathAt = frameAt
+        if (!autoCombat.terminalGestureDue(now)) return
+        val intent = townGate.observe(townSessionId,now,
+            TownReturnGate.Frame(frameAt,true,point,w,h)) ?: return
+        val real = android.graphics.Point()
+        @Suppress("DEPRECATION")
+        (getSystemService(WINDOW_SERVICE) as android.view.WindowManager)
+            .defaultDisplay.getRealSize(real)
+        val mapped = if(real.x==2000 && real.y==1200)
+            TouchCoordinateMapper.map(intent.point,w,h,real.x,real.y) else null
+        val service = TestAccessibilityService.instance
+        val dispatchAt = SystemClock.elapsedRealtime()
+        if (mapped == null || service == null || !inputAuthorizedFor(sessionGame) ||
+            !service.isGameForeground() || !stopControlAvailable() ||
+            rotation() != captureRotation || dispatchAt-frameAt !in 0L..400L ||
+            !autoCombat.reserveTerminalGesture(dispatchAt)) {
+            stopAutoCombat("«В город» не нажато: не подтверждены координаты или допуск касания.")
+            return
+        }
+        val thisSession = townSessionId
+        stopAutoCombat("После смерти автобой завершён. Одна попытка нажать «В город».")
+        prefs.edit().putString("townResult","Проверяю результат одного касания «В город».").apply()
+        if (SystemClock.elapsedRealtime()-frameAt !in 0L..400L) {
+            prefs.edit().putString("townResult","Кадр устарел перед «В город»; касаний нет.").apply()
+            return
+        }
+        service.tapGame(mapped.point.x.toFloat(),mapped.point.y.toFloat()) { ok ->
+            if (townSessionId == thisSession)
+                prefs.edit().putString("townResult",
+                    if(ok) "Android выполнил касание «В город». Прибытие не проверено; автобой выключен."
+                    else "Android не выполнил «В город». Повторных касаний нет.").apply()
+        }
     }
 
     private fun persistAutoStatus(now: Long) {

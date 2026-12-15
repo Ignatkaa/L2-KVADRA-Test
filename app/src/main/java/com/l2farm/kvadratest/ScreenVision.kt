@@ -8,7 +8,8 @@ data class VisionResult(
     val gameHud: Boolean,
     val controls: GameControls?,
     val targetPosition: TargetBarPosition? = null,
-    val goldViewport: KvadraGoldHud.Viewport? = null
+    val goldViewport: KvadraGoldHud.Viewport? = null,
+    val death: DeathDialogDetector.Evidence? = null
 )
 
 /**
@@ -75,6 +76,14 @@ object ScreenVision {
             val g = buffer.get(i + 1).toInt() and 255
             val b = buffer.get(i + 2).toInt() and 255
             return (r shl 16) or (g shl 8) or b
+        }
+        // A dead player's window can cover the normal HUD while the old
+        // monster HP is still on-screen. It always preempts normal controls.
+        val death = DeathDialogDetector.detect(width,height,::packedRgb)
+        if (death != null) {
+            return VisionResult(FarmObservation(null,null,false,null),
+                "deathDialog=${death.deathDialog} townButton=${death.townButton} viewport=${death.viewport}",
+                false,null,death=death)
         }
         val modern = KvadraGoldHud.detect(width,height,::packedRgb)
         if (modern != null) {

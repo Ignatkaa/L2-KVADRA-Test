@@ -24,14 +24,31 @@ object KvadraGoldHud {
         val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255
         return r >= 85 && g <= 100 && r > g*1.75 && r > b*1.65
     }
-    // Two diagonals and the red crest around them. The labeled “Цель” menu
-    // at (1932,534) is not sampled and can never serve as a target key.
-    private val forwardBlade = intArrayOf(-20,-14,-18,-10,-14,-6,-10,-4,-8,0,
-        -4,4,0,6,6,8,10,12,14,14)
-    private val reverseBlade = intArrayOf(20,-12,18,-8,14,-6,12,-4,10,-2,
-        6,2,2,4,-4,8,-10,12,-10,16)
-    private val crestRed = intArrayOf(-6,-14,0,-14,4,-14,-4,-10,4,-10,
-        -34,-6,-32,0,-34,6,-34,12,34,-4,32,0,34,6,32,12,0,22,0,28)
+    private fun reticleLight(c: Int): Boolean {
+        val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255
+        return r >= 155 && g >= 155 && b >= 155 && g >= r*.92 && b >= r*.93
+    }
+    private fun reticleBlue(c: Int): Boolean {
+        val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255
+        return b >= 75 && b > g*1.14 && b >= r+27 && g >= r+7
+    }
+    private fun reticleRingColor(c: Int): Boolean = reticleLight(c) || reticleBlue(c)
+    private fun reticleGap(c: Int): Boolean = (c shr 16 and 255)<72 &&
+        (c shr 8 and 255)<82 && (c and 255)<110
+    private fun reticleCenter(c: Int): Boolean {
+        val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255
+        return reticleLight(c) || (b >= 145 && g >= 140 && r < g-25 && b >= g*.95)
+    }
+    // “Следующая цель” is the blue circular reticle. Never substitute the
+    // red dual blades at (1502,1138) or the “Цель” settings at (1932,534).
+    private val reticleVertical = intArrayOf(0,-29,0,-25,0,-19,0,-15,0,15,0,19,0,25,0,29)
+    private val reticleHorizontal = intArrayOf(-27,0,-22,0,-16,0,17,0,22,0,27,0)
+    private val reticleRing = intArrayOf(-9,-21,-5,-21,5,-21,9,-21,-9,21,-5,21,5,21,9,21,
+        -21,-6,-21,-3,-21,3,-21,6,21,-6,21,-3,21,3,21,6)
+    private val reticleHalo = intArrayOf(-24,-6,-18,-5,-8,-18,8,-18,18,-5,24,-6,
+        -24,6,-18,6,-10,18,9,18,18,6,24,6,-3,-27,3,-27,-3,24,3,24,-3,3,3,3,-3,-3,3,-3)
+    private val reticleGaps = intArrayOf(-8,-8,8,-8,-8,8,8,8,-10,-5,10,-5,-10,5,10,5)
+    private val reticleCore = intArrayOf(0,0,-2,0,2,0,0,-2,0,2)
     private val swordGold = intArrayOf(25,-25, 20,-20, 15,-15, 10,-10, 10,-5,
         0,0,-5,5,-10,10,-15,15,-20,20,-25,25,-30,30)
     private val swordRed = intArrayOf(-30,-40,-20,-40,-30,-30,-20,0,-15,0,
@@ -73,11 +90,19 @@ object KvadraGoldHud {
                 }
                 return best
             }
-            val key=anchor(1502,1138) { x,y ->
-                val fg=count(forwardBlade,x,y,::gold)
-                val bg=count(reverseBlade,x,y,::gold)
-                val rs=count(crestRed,x,y,::red)
-                if (fg<7 || bg<7 || rs<10) 0 else fg+bg+rs
+            val key=anchor(1775,1143) { x,y ->
+                val vertical=count(reticleVertical,x,y,::reticleLight)
+                if (vertical<6) return@anchor 0
+                val horizontal=count(reticleHorizontal,x,y,::reticleLight)
+                if (horizontal<4) return@anchor 0
+                val ring=count(reticleRing,x,y,::reticleRingColor)
+                if (ring<11) return@anchor 0
+                val blue=count(reticleHalo,x,y,::reticleBlue)
+                if (blue<10) return@anchor 0
+                val gaps=count(reticleGaps,x,y,::reticleGap)
+                if (gaps<7) return@anchor 0
+                val center=count(reticleCore,x,y,::reticleCenter)
+                if (center<3) 0 else vertical+horizontal+ring+blue+gaps+center
             }
             val sword=anchor(1882,1027) { x,y ->
                 val fg=count(swordGold,x,y,::gold)
@@ -108,9 +133,9 @@ object KvadraGoldHud {
                 if (longest<6 || lengths[1]<longest-12) null
                 else (longest*100.0/269).roundToInt().coerceIn(1,100)
             }
-            // The gray panel can still be read when the next-target key is
-            // cropped out. Never supply even the attack coordinates alone.
-            if (key.third == 0 && !panel) return null
+            // A positively identified gold attack sword can identify this HUD
+            // without a target panel. With no reticle, don't expose coordinates
+            // or fall through to an unrelated legacy layout.
             val controls = if(key.third == 0) null else GameControls(GameControlsLayout.KVADRA_GOLD,
                 GameControlPoint(v.x(key.first),v.y(key.second)),
                 GameControlPoint(v.x(sword.first),v.y(sword.second)),0,sword.third)

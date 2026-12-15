@@ -443,6 +443,21 @@ class AutoCombatController {
         lootTaps = successfulLootTaps
     )
 
+    /** Count the last town gesture against the same session and anti-repeat
+     * budgets. It does not create an attack or queue a second gesture. */
+    fun terminalGestureDue(now: Long): Boolean =
+        running && pending == null && sentGestures < settings.maxGestures &&
+            now >= lastObservedAt && now - lastGestureAt >= settings.tapIntervalMs &&
+            now - startedAt < settings.durationMs
+
+    fun reserveTerminalGesture(now: Long): Boolean {
+        timeCheck(now)
+        if (!terminalGestureDue(now)) return false
+        sentGestures++
+        lastGestureAt = now
+        return true
+    }
+
     fun configuredSettings(): CombatSettings = settings
 
     /** Production callers pass the requestId captured when the gesture was proposed. */
