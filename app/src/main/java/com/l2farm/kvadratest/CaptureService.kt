@@ -41,6 +41,8 @@ class CaptureService : Service() {
     private val targetHistory = TargetTransitionHistory()
     private val attackImpact = AttackImpactMonitor()
     private val autoCombat = AutoCombatController()
+    private val targetNames = TargetNameRecognizer()
+    private var allowedNames: Set<String> = emptySet()
     private lateinit var stopOverlay: CombatStopOverlay
     private val autoHistory = java.util.ArrayDeque<String>()
     private var lastAutoStatus = ""
@@ -88,6 +90,8 @@ class CaptureService : Service() {
                     prefs.getInt("durationMinutes",3),
                     prefs.getLong("tapIntervalMs",3500L)
                 )
+                allowedNames = TargetNamePolicy.parse(prefs.getString("allowedTargetNames", "") ?: "")
+                targetNames.clear()
                 autoCombat.start(SystemClock.elapsedRealtime(),settings)
                 failureSnapshotSaved = false
                 prefs.edit().remove("failureSnapshot")
@@ -121,6 +125,8 @@ class CaptureService : Service() {
         skippedUiFrames = 0
         rejectedFrames = 0
         targetTracker.reset()
+        targetNames.clear()
+        allowedNames = emptySet()
         targetHistory.reset()
         attackImpact.reset()
         autoCombat.stop()
@@ -146,7 +152,7 @@ class CaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = Notification.Builder(this,CHANNEL)
-            .setContentTitle("L2 KVADRA Test v2.1")
+            .setContentTitle("L2 KVADRA Test v2.2")
             .setContentText("Анализ кадров активен; вернитесь в L2Meta")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .addAction(Notification.Action.Builder(
@@ -193,6 +199,7 @@ class CaptureService : Service() {
                             pale((img.width*0.5).toInt(),(img.height*it).toInt())
                         }>=3
                         if(ownUi) {
+                            targetNames.clear()
                             autoCombat.onOwnUi(SystemClock.elapsedRealtime())
                             persistAutoStatus(SystemClock.elapsedRealtime())
                             skippedUiFrames++
@@ -204,6 +211,7 @@ class CaptureService : Service() {
                         } else {
                         val vision = ScreenVision.inspect(img)
                         if (!vision.gameHud) {
+                            targetNames.clear()
                             autoCombat.onFrame(
                                 SystemClock.elapsedRealtime(),false,false,false,
                                 null,TargetAction.HUD_UNAVAILABLE
@@ -220,6 +228,8 @@ class CaptureService : Service() {
                             return@setOnImageAvailableListener
                         }
                         val o = vision.observation
+                        val recognizedName = targetNames.observe(img, vision.targetPosition)
+                        val nameGate = TargetNamePolicy.decide(allowedNames, recognizedName)
                         val decision = targetTracker.update(
                             gameHud = vision.gameHud,
                             panelVisible = o.targetVisible,
@@ -238,7 +248,7 @@ class CaptureService : Service() {
                             val step = autoCombat.onFrame(
                                 SystemClock.elapsedRealtime(),
                                 vision.gameHud, vision.controls != null,
-                                o.targetVisible, o.targetHp, decision.action
+                                o.targetVisible, o.targetHp, decision.action, nameGate
                             )
                             if (step.tap != null)
                                 dispatchAutoTap(step.tap,vision,img.width,img.height,decision)
@@ -254,7 +264,8 @@ class CaptureService : Service() {
                             "Цель=${if(o.targetVisible) "выбрана" else "нет"} | " +
                             "HP цели=${o.targetHp?.toString() ?: "?"}% | " +
                             "Состояние=${decision.action} | " +
-                            "${decision.recommendation} | ${vision.diagnostics}"
+                            "${decision.recommendation} | ${vision.diagnostics}" +
+                            " | nameOCR=${targetNames.status} nameGate=$nameGate"
                         if (!failureSnapshotSaved &&
                             autoCombat.mode == CombatMode.PAUSED) {
                             failureSnapshotSaved = true
@@ -271,6 +282,8 @@ class CaptureService : Service() {
                         }
                         getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
                             .putString("last",message)
+                            .putString("targetNameOCR",targetNames.status)
+                            .putString("targetNameGate",nameGate.name)
                             .putLong("timestamp",now)
                             .putInt("skippedUiFrames",skippedUiFrames)
                             .putInt("rejectedFrames",rejectedFrames)
@@ -566,6 +579,7 @@ class CaptureService : Service() {
     override fun onDestroy() {
         stopAutoCombat("Захват остановлен — автобой выключен")
         if (::stopOverlay.isInitialized) stopOverlay.hide()
+        targetNames.close()
         getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
             .remove("testTapAction").remove("testTapDeadline")
             .putBoolean("captureActive",false).apply()
