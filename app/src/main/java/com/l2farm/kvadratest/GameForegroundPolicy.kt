@@ -2,6 +2,13 @@ package com.l2farm.kvadratest
 
 internal enum class TouchDestination { GAME, DIAGNOSTIC }
 
+internal enum class ForegroundBlock(val label: String) {
+    SERVICE("служба недоступна"), SCREEN("экран выключен или заблокирован"),
+    DISPLAY("виден другой экран"), SELECTION("игра не выбрана"),
+    NO_WINDOW("Android не сообщил активное окно"), OTHER_APP("активное окно не игры"),
+    ERROR("ошибка проверки активного окна")
+}
+
 /**
  * No last-known app fallback. A missing root, missing binding or uncertain
  * screen state is a denial, even if a recent frame contained a game HUD.
@@ -18,14 +25,30 @@ internal object GameForegroundPolicy {
         destination: TouchDestination, own: String, selected: String?,
         interactive: Boolean, keyguardLocked: Boolean, deviceLocked: Boolean,
         singleScreen: Boolean, activePackage: () -> String?
-    ): Boolean {
-        if (!interactive || keyguardLocked || deviceLocked || !singleScreen || own.isBlank()) return false
+    ): Boolean = block(destination, own, selected, interactive, keyguardLocked,
+        deviceLocked, singleScreen, activePackage) == null
+
+    fun block(
+        destination: TouchDestination, own: String, selected: String?,
+        interactive: Boolean, keyguardLocked: Boolean, deviceLocked: Boolean,
+        singleScreen: Boolean, activePackage: () -> String?
+    ): ForegroundBlock? {
+        if (!interactive || keyguardLocked || deviceLocked) return ForegroundBlock.SCREEN
+        if (!singleScreen) return ForegroundBlock.DISPLAY
+        if (own.isBlank()) return ForegroundBlock.SERVICE
         val expected = when (destination) {
-            TouchDestination.GAME -> selected?.takeIf { isCandidate(own, it) } ?: return false
+            TouchDestination.GAME -> selected?.takeIf { isCandidate(own, it) }
+                ?: return ForegroundBlock.SELECTION
             TouchDestination.DIAGNOSTIC -> own
         }
-        // Query at point of use; never store the foreground package or event.
-        return try { activePackage() == expected } catch (_: RuntimeException) { false }
+        // Never save any package name; log the category only.
+        return try {
+            when (activePackage()) {
+                null -> ForegroundBlock.NO_WINDOW
+                expected -> null
+                else -> ForegroundBlock.OTHER_APP
+            }
+        } catch (_: RuntimeException) { ForegroundBlock.ERROR }
     }
 
     /** The recorder's own virtual display is a mirror, not a second touch target. */

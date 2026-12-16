@@ -67,14 +67,16 @@ class TestAccessibilityService : AccessibilityService() {
         }
     }
 
-    private fun permitted(destination: TouchDestination): Boolean {
-        if (instance !== this) return false
+    private fun permitted(destination: TouchDestination): Boolean = foregroundBlock(destination) == null
+
+    private fun foregroundBlock(destination: TouchDestination): ForegroundBlock? {
+        if (instance !== this) return ForegroundBlock.SERVICE
         return try {
-            val power = getSystemService(PowerManager::class.java) ?: return false
-            val keyguard = getSystemService(KeyguardManager::class.java) ?: return false
-            val displays = getSystemService(DisplayManager::class.java) ?: return false
-            val screen = displays.getDisplay(Display.DEFAULT_DISPLAY) ?: return false
-            GameForegroundPolicy.allows(
+            val power = getSystemService(PowerManager::class.java) ?: return ForegroundBlock.SERVICE
+            val keyguard = getSystemService(KeyguardManager::class.java) ?: return ForegroundBlock.SERVICE
+            val displays = getSystemService(DisplayManager::class.java) ?: return ForegroundBlock.SERVICE
+            val screen = displays.getDisplay(Display.DEFAULT_DISPLAY) ?: return ForegroundBlock.DISPLAY
+            GameForegroundPolicy.block(
                 destination, packageName,
                 if (destination == TouchDestination.GAME) GameAppSelector.selected(this) else null,
                 interactive = power.isInteractive && screen.state == Display.STATE_ON,
@@ -84,8 +86,10 @@ class TestAccessibilityService : AccessibilityService() {
                 ),
                 activePackage = ::activePackage
             )
-        } catch (_: RuntimeException) { false }
+        } catch (_: RuntimeException) { ForegroundBlock.ERROR }
     }
+
+    internal fun gameForegroundBlock(): ForegroundBlock? = foregroundBlock(TouchDestination.GAME)
 
     fun isGameForeground(): Boolean = permitted(TouchDestination.GAME)
 

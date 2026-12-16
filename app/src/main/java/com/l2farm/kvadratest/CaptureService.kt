@@ -28,6 +28,7 @@ class CaptureService : Service() {
         const val EXTRA_AUTO_TOWN = "com.l2farm.kvadratest.ONE_TOWN_ON_DEATH"
         const val PREF_GAME_INPUT = GameAppSelector.PREF_GAME_INPUT
         const val PREF_DIAGNOSTIC_PNG = GameAppSelector.PREF_DIAGNOSTIC_PNG
+        const val CAPTURE_TRACE = "captureTrace"
         const val ACTION_AUTO_STOP = "com.l2farm.kvadratest.AUTO_STOP"
     }
     private var projection: MediaProjection? = null
@@ -70,6 +71,18 @@ class CaptureService : Service() {
     private var sessionSawGame = false
     private var lastGameFrameAt = 0L
     private var lastImageTimestamp = 0L
+    private var captureTrace = CaptureTrace()
+    private var nextTraceWrite = 0L
+    private var tracePublished = ""
+    private fun publishTrace(now: Long, force: Boolean = false) {
+        if (!force && now < nextTraceWrite) return
+        nextTraceWrite = now + 1_000L
+        val trace = captureTrace.describe(now)
+        if (trace == tracePublished) return
+        tracePublished = trace
+        getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
+            .putString(CAPTURE_TRACE,trace).apply()
+    }
     private var captureRotation = -1
     private var lastWritten = ""
 
@@ -117,6 +130,7 @@ class CaptureService : Service() {
                     .putString(SkillCalibration.CAPTURE_STATUS,"Кадр не снят: вернись в выбранную игру в течение 25 секунд.").apply()
             }
             expireArmedTapIfNeeded()
+            if (projection != null) publishTrace(now)
             watch.postDelayed(this,250L)
         }
     }
@@ -252,6 +266,9 @@ class CaptureService : Service() {
         getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
             .remove("visualMobScan").remove("deathStatus").remove("townResult").apply()
         startedAtElapsed = SystemClock.elapsedRealtime()
+        captureTrace = CaptureTrace()
+        tracePublished = ""
+        nextTraceWrite = 0L
         snapshotSaved = false
         failureSnapshotSaved = false
         frames = 0
@@ -287,7 +304,7 @@ class CaptureService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = Notification.Builder(this,CHANNEL)
-            .setContentTitle("L2 Hawkeye 2.6")
+            .setContentTitle("L2 Hawkeye 2.6.1")
             .setContentText("Анализ кадров активен; вернитесь в L2Meta")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .addAction(Notification.Action.Builder(
@@ -306,18 +323,33 @@ class CaptureService : Service() {
             reader = r
             p.registerCallback(object: MediaProjection.Callback() {
                 override fun onStop() {
+                    captureTrace.ended = "Android остановил захват"
+                    publishTrace(SystemClock.elapsedRealtime(),force=true)
                     cancelOneSnapshot("Захват остановлен Android; PNG не снят")
                     stopAutoCombat("Android остановил захват экрана")
                     stopSelf()
                 }
             },Handler(mainLooper))
             r.setOnImageAvailableListener({ source ->
-                val img = source.acquireLatestImage() ?: return@setOnImageAvailableListener
+                if (source !== reader || stopping) return@setOnImageAvailableListener
+                captureTrace.callbacks++
+                val img = try { source.acquireLatestImage() } catch (_: IllegalStateException) {
+                    captureTrace.readerErrors++
+                    return@setOnImageAvailableListener
+                }
+                if (img == null) {
+                    captureTrace.empty++
+                    return@setOnImageAvailableListener
+                }
                 try {
                     val now = System.currentTimeMillis()
                     val receivedAt = SystemClock.elapsedRealtime()
-                    if (img.timestamp <= 0L || img.timestamp <= lastImageTimestamp)
+                    captureTrace.images++
+                    captureTrace.lastImageAt = receivedAt
+                    if (img.timestamp <= 0L || img.timestamp <= lastImageTimestamp) {
+                        captureTrace.invalidTimestamp++
                         return@setOnImageAvailableListener
+                    }
                     lastImageTimestamp = img.timestamp
                     // Two stable observations can now fit within ~500ms when
                     // the user selects the shortest interval.
@@ -326,8 +358,11 @@ class CaptureService : Service() {
                         250L else 750L
                     if (receivedAt - lastFrame >= framePeriodMs) {
                         lastFrame = receivedAt
-                        val gameInFront = TestAccessibilityService.instance?.isGameForeground() == true
-                        if (!gameInFront) {
+                        val accessibility = TestAccessibilityService.instance
+                        val block = if (accessibility == null) ForegroundBlock.SERVICE
+                            else accessibility.gameForegroundBlock()
+                        if (block != null) {
+                            captureTrace.recordBlock(block)
                             oneSnapshotSeenAt = 0
                             targetNames.clear()
                             targetTracker.reset()
@@ -335,6 +370,7 @@ class CaptureService : Service() {
                                 stopAutoCombat("Игра ушла с экрана. Для продолжения нажми СТАРТ ещё раз.")
                             return@setOnImageAvailableListener
                         }
+                        captureTrace.gameFrames++
                         if (oneSnapshotUntil > receivedAt) {
                             if (autoCombat.running || getSharedPreferences("diagnostics",MODE_PRIVATE)
                                     .contains("testTapAction")) {
@@ -358,6 +394,7 @@ class CaptureService : Service() {
                         autoCombat.timeCheck(SystemClock.elapsedRealtime())
                         val vision = ScreenVision.inspect(img)
                         if (vision.death != null) {
+                            captureTrace.deathFrames++
                             handleDeath(vision.death,img.width,img.height,receivedAt)
                             return@setOnImageAvailableListener
                         }
@@ -380,6 +417,7 @@ class CaptureService : Service() {
                             pale((img.width*0.5).toInt(),(img.height*it).toInt())
                         }>=3
                         if(ownUi) {
+                            captureTrace.uiFrames++
                             targetNames.clear()
                             autoCombat.onOwnUi(SystemClock.elapsedRealtime())
                             persistAutoStatus(SystemClock.elapsedRealtime())
@@ -391,6 +429,7 @@ class CaptureService : Service() {
                                 .apply()
                         } else {
                         if (!vision.gameHud) {
+                            captureTrace.hudRejected++
                             targetNames.clear()
                             autoCombat.onFrame(
                                 SystemClock.elapsedRealtime(),false,false,false,
@@ -407,6 +446,8 @@ class CaptureService : Service() {
                                 .putInt("rejectedFrames",rejectedFrames).apply()
                             return@setOnImageAvailableListener
                         }
+                        captureTrace.hudFrames++
+                        if (vision.controls != null) captureTrace.controlFrames++
                         if (!autoCombat.running && !getSharedPreferences("diagnostics",MODE_PRIVATE)
                                 .contains("testTapAction") && receivedAt - mobScanAt >= 750L) {
                             mobScanAt = receivedAt
@@ -496,6 +537,7 @@ class CaptureService : Service() {
                         }
                     }
                 } catch (e: Exception) {
+                    captureTrace.analysisErrors++
                     if (autoCombat.running) stopAutoCombat("Ошибка анализа кадра. Автобой остановлен.")
                     getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
                         .putString("last","Ошибка анализа: ${e.javaClass.simpleName}: ${e.message}").apply()
@@ -505,11 +547,15 @@ class CaptureService : Service() {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,r.surface,null,null)
                 ?: error("Android не создал дисплей захвата")
             TestAccessibilityService.projectionDisplayId = display?.display?.displayId
+            captureTrace.dimensions = "${w}×${h}"
+            publishTrace(SystemClock.elapsedRealtime(),force=true)
             getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
                 .putBoolean("captureActive",true).apply()
             // Show floating START as soon as screen capture becomes active.
             persistAutoStatus(SystemClock.elapsedRealtime())
         } catch(e:Exception) {
+            captureTrace.ended = "Ошибка запуска захвата: ${e.javaClass.simpleName}"
+            publishTrace(SystemClock.elapsedRealtime(),force=true)
             getSharedPreferences("diagnostics",MODE_PRIVATE).edit()
                 .putString("last","Ошибка запуска: ${e.javaClass.simpleName}: ${e.message}").apply()
             stopSelf()
@@ -930,6 +976,8 @@ class CaptureService : Service() {
         } finally { bitmap?.recycle() }
     }
     override fun onDestroy() {
+        if (captureTrace.ended == null) captureTrace.ended = "Захват остановлен"
+        publishTrace(SystemClock.elapsedRealtime(),force=true)
         cancelOneSnapshot("Захват остановлен; PNG не снят")
         watch.removeCallbacks(watchdog)
         TestAccessibilityService.projectionDisplayId = null

@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "HAWKEYE    /    L2 KVADRA  v2.6"
+            text = "HAWKEYE    /    L2 KVADRA  v2.6.1"
             setTextColor(pale)
             textSize = 23f
             typeface = Typeface.DEFAULT_BOLD
@@ -592,7 +592,9 @@ class MainActivity : Activity() {
             "Разрешённый стенд" else "Наблюдение без касаний"
         val chosenGame = GameAppSelector.selected(this) ?: "не выбрано"
         val reference = modePrefs.getString(SkillCalibration.CAPTURE_STATUS,"Кадр калибровки не снят")
-        details.text = "ПРИЛОЖЕНИЕ: $chosenGame\nРЕЖИМ: $inputMode\nКАЛИБРОВКА: $reference\n\n" + "OCR ЦЕЛИ: ${p.getString("targetNameOCR","?")}\n" +
+        val trace = p.getString(CaptureService.CAPTURE_TRACE,"Наблюдение ещё не запускалось")
+        details.text = "ДИАГНОСТИКА ЗАХВАТА\n$trace\n\n" +
+            "ПРИЛОЖЕНИЕ: $chosenGame\nРЕЖИМ: $inputMode\nКАЛИБРОВКА: $reference\n\n" + "OCR ЦЕЛИ: ${p.getString("targetNameOCR","?")}\n" +
             "ФИЛЬТР (при новом запуске): ${p.getString("allowedTargetNames","").orEmpty().ifBlank { "все цели" }}\n" +
             "ИСКЛЮЧЕНИЯ: ${p.getString("deniedTargetNames","").orEmpty().ifBlank { "нет" }}\n" +
             "РУЧНОЙ ТЕСТ: $testStatus\n" +
