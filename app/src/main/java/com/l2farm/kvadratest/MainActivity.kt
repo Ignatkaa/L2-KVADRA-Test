@@ -100,7 +100,7 @@ class MainActivity : Activity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "HAWKEYE    /    L2 KVADRA  v2.6.1"
+            text = "HAWKEYE    /    L2 KVADRA  v2.6.2"
             setTextColor(pale)
             textSize = 23f
             typeface = Typeface.DEFAULT_BOLD

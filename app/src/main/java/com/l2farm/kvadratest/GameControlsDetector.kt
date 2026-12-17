@@ -2,7 +2,7 @@ package com.l2farm.kvadratest
 
 /** Coordinates of buttons in the captured screen coordinate system. */
 data class GameControlPoint(val x: Int, val y: Int)
-enum class GameControlsLayout { CLASSIC, RADIAL, KVADRA_GOLD }
+enum class GameControlsLayout { CLASSIC, RADIAL, KVADRA_GOLD, KVADRA_MONO }
 data class GameControls(
     val layout: GameControlsLayout,
     val target: GameControlPoint,

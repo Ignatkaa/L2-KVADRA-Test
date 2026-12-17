@@ -57,6 +57,51 @@ object KvadraGoldHud {
     private val cross = intArrayOf(-5,-5,5,-5,0,0,-5,5,5,5)
     private val windowDark = intArrayOf(-22,-25,22,-25,-23,0,22,0,-21,23,22,23)
 
+    // A second L2Meta skin is identifiable by both white glyphs and two
+    // independent cyan menu anchors. The cyan settings control is never tapped.
+    private val monoAim = intArrayOf(0,-15,-9,-12,6,-12,-12,-9,9,-9,-15,-3,12,-3,
+        -21,0,18,0,0,0,-15,3,12,3,-12,6,9,6,-9,9,6,9,0,12)
+    private val monoAimBlank = intArrayOf(-18,-12,18,-12,-15,12,15,12,-8,-5,7,-5,-8,5,7,5)
+    private val monoBlades = intArrayOf(-26,-26,-17,-26,16,-26,25,-26,-20,-20,19,-20,
+        -14,-14,13,-14,-8,-8,7,-8,-5,-2,4,-2,-14,1,13,1,-17,7,16,7,
+        -23,13,22,13,-17,19,16,19,-26,28,25,28)
+    private val monoBladeBlank = intArrayOf(-32,-13,31,-13,-32,7,31,7,0,-25,0,22,-9,28,10,28)
+    private val cyanMenu = intArrayOf(-3,-27,-12,-18,9,-18,-21,-6,21,-6,-18,6,15,6,-9,15,6,15,0,21,
+        -6,-3,6,-3,-6,3,6,3)
+    private val cyanSettings = intArrayOf(1,-23,-8,-14,7,-14,13,-11,-17,-5,16,-5,
+        -20,4,19,4,16,7,-5,10,4,10,-8,19,7,19)
+    private data class Mono(val target: GameControlPoint?, val attack: GameControlPoint)
+
+    /** Only the actual supported, independently verified 75 px pillarbox.
+     * Do not infer this layout from an unsupported crop or a stretched frame. */
+    private fun mono(rgb: (Int,Int)->Int?): Mono? {
+        fun light(c: Int): Boolean {
+            val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255
+            return minOf(r,g,b)>154 && maxOf(r,g,b)-minOf(r,g,b)<43
+        }
+        fun cyan(c: Int): Boolean {
+            val r=c shr 16 and 255; val g=c shr 8 and 255; val b=c and 255
+            return b>110 && g>100 && b>=r+24 && g>=r+20
+        }
+        fun find(x:Int,y:Int, points:IntArray, required:Int, blanks:IntArray=intArrayOf(),
+                 predicate:(Int)->Boolean): GameControlPoint? {
+            var best = -1
+            var point: GameControlPoint? = null
+            for (dy in -2..2) for (dx in -2..2) {
+                val cx=x+dx; val cy=y+dy
+                fun hit(p:IntArray,k:Int) = rgb(cx+p[k],cy+p[k+1])?.let(predicate)==true
+                if (blanks.indices.step(2).count { hit(blanks,it) } > 1) continue
+                val count = points.indices.step(2).count { hit(points,it) }
+                if(count>=required && count>best) { best=count; point=GameControlPoint(cx,cy) }
+            }
+            return point
+        }
+        if(find(1863,60,cyanMenu,12,predicate=::cyan)==null ||
+            find(1862,483,cyanSettings,11,predicate=::cyan)==null) return null
+        val attack=find(1816,948,monoBlades,20,monoBladeBlank,::light) ?: return null
+        return Mono(find(1717,1057,monoAim,15,monoAimBlank,::light),attack)
+    }
+
     fun detect(w: Int, h: Int, rgb: (Int,Int)->Int?): Reading? {
         if(w != 2000 || h !in setOf(1110,1200)) return null
         fun bar(x: Int) = listOf(160,355,610,870,1040).all { y ->
@@ -109,7 +154,8 @@ object KvadraGoldHud {
                 val rs=count(swordRed,x,y,::red)
                 if(fg<8 || rs<10) 0 else fg+rs
             }
-            if(sword.third == 0) return null
+            val gray = if (v.label=="pillarbox" && sword.third==0) mono(rgb) else null
+            if(sword.third == 0 && gray == null) return null
             val iButton=anchor(1378,86) { x,y ->
                 if(count(windowDark,x,y,::dark)<5) 0 else count(info,x,y,::gold)
             }
@@ -136,7 +182,9 @@ object KvadraGoldHud {
             // A positively identified gold attack sword can identify this HUD
             // without a target panel. With no reticle, don't expose coordinates
             // or fall through to an unrelated legacy layout.
-            val controls = if(key.third == 0) null else GameControls(GameControlsLayout.KVADRA_GOLD,
+            val controls = if(gray != null) {
+                gray.target?.let { GameControls(GameControlsLayout.KVADRA_MONO,it,gray.attack,0,0) }
+            } else if(key.third == 0) null else GameControls(GameControlsLayout.KVADRA_GOLD,
                 GameControlPoint(v.x(key.first),v.y(key.second)),
                 GameControlPoint(v.x(sword.first),v.y(sword.second)),0,sword.third)
             return Reading(v,controls,panel,hp)
